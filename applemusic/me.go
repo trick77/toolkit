@@ -43,6 +43,11 @@ type resource struct {
 		DurationInMillis int64   `json:"durationInMillis"`
 		URL              string  `json:"url"`
 		Artwork          artwork `json:"artwork"`
+		// PlayParams names the catalog entry behind a library one: a rip or
+		// a playlist entry has no catalog url of its own.
+		PlayParams struct {
+			CatalogID string `json:"catalogId"`
+		} `json:"playParams"`
 	} `json:"attributes"`
 	Relationships struct {
 		Artists relation `json:"artists"`
@@ -52,7 +57,11 @@ type resource struct {
 
 type relation struct {
 	Data []struct {
-		ID string `json:"id"`
+		ID         string `json:"id"`
+		Type       string `json:"type"`
+		Attributes struct {
+			URL string `json:"url"`
+		} `json:"attributes"`
 	} `json:"data"`
 }
 
@@ -93,16 +102,89 @@ func (r resource) item() (Item, bool) {
 	if id := r.Relationships.Artists.first(); !strings.HasPrefix(r.Type, "library-") && isCatalogID(id) {
 		it.ArtistID = id
 	}
-	if it.Artist == "" {
-		it.Artist = a.CuratorName
-	}
-	switch {
-	case strings.HasPrefix(a.URL, "https://"):
-		it.URL = a.URL
-	case r.Type == "library-playlists" && r.ID != "":
-		it.URL = Playlist{ID: r.ID}.URL()
-	}
+	it.Artist = r.artistName()
+	it.URL = r.ownURL()
 	return it, true
+}
+
+// ownURL is the entry's own URL: an https attributes.url, or the web
+// player's library page for a library playlist.
+func (r resource) ownURL() string {
+	if u := r.Attributes.URL; strings.HasPrefix(u, "https://") {
+		return u
+	}
+	if r.Type == "library-playlists" && r.ID != "" {
+		return Playlist{ID: r.ID}.URL()
+	}
+	return ""
+}
+
+// link is the entry's page in the web player: its own URL, an entry it names
+// as its catalog counterpart, or a search for it, since a library entry
+// often carries no catalog id at all.
+func (r resource) link(storefront string) string {
+	if u := r.ownURL(); u != "" {
+		return u
+	}
+	d := r.Relationships.Catalog.Data
+	if len(d) > 0 {
+		if u := d[0].Attributes.URL; strings.HasPrefix(u, "https://") {
+			return u
+		}
+		typ := d[0].Type
+		if typ == "" {
+			typ = r.Type
+		}
+		if u := catalogURL(storefront, typ, d[0].ID); u != "" {
+			return u
+		}
+	}
+	if d == nil {
+		// No relationship at all: the include was refused. A present but
+		// empty one means the catalog dropped the entry, and its stale
+		// playParams.catalogId is a 404 page (music.apple.com/us/song/<id>).
+		if u := catalogURL(storefront, r.Type, r.Attributes.PlayParams.CatalogID); u != "" {
+			return u
+		}
+	}
+	term := strings.TrimSpace(r.Attributes.Name + " " + r.artistName())
+	if term == "" {
+		term = strings.TrimSpace(r.Attributes.AlbumName)
+	}
+	if term == "" {
+		return ""
+	}
+	return SearchURL(storefront, term)
+}
+
+// artistName is the entry's artist; the curator stands in when Apple sent
+// none, as an Item's artist shows it.
+func (r resource) artistName() string {
+	if r.Attributes.ArtistName == "" {
+		return r.Attributes.CuratorName
+	}
+	return r.Attributes.ArtistName
+}
+
+// catalogURL builds a catalog page's URL from its id: Apple names a library
+// entry's catalog counterpart as an id, not as a URL. The slugless pages
+// redirect to the full URL (checked 2026-11-29).
+func catalogURL(storefront, typ, id string) string {
+	if !isCatalogID(id) || storefront == "" {
+		return ""
+	}
+	var kind string
+	switch strings.TrimPrefix(typ, "library-") {
+	case "songs":
+		kind = "song"
+	case "albums":
+		kind = "album"
+	case "music-videos":
+		kind = "music-video"
+	default:
+		return ""
+	}
+	return origin + "/" + url.PathEscape(storefront) + "/" + kind + "/" + url.PathEscape(id)
 }
 
 // isCatalogID reports whether id looks like a catalog id: digits only.
@@ -155,9 +237,29 @@ func (c *Client) itemsWithArtists(ctx context.Context, userToken, path string, s
 }
 
 // RecentlyAdded lists what the user added to the library lately, newest
-// first.
-func (c *Client) RecentlyAdded(ctx context.Context, userToken string) ([]Item, error) {
-	return c.items(ctx, userToken, "/v1/me/library/recently-added", addedPageSize, addedPageSize)
+// first, each entry linking to its catalog page or a search for it. Whether
+// the endpoint takes include=catalog is not checked against the live API: a
+// 400 reads the list again without it, and an entry then falls back to
+// playParams.catalogId or the search link.
+func (c *Client) RecentlyAdded(ctx context.Context, userToken, storefront string) ([]Item, error) {
+	items, err := c.itemsLinked(ctx, userToken, storefront, "/v1/me/library/recently-added?include=catalog", addedPageSize, addedPageSize)
+	if errors.Is(err, ErrBadRequest) {
+		return c.itemsLinked(ctx, userToken, storefront, "/v1/me/library/recently-added", addedPageSize, addedPageSize)
+	}
+	return items, err
+}
+
+// itemsLinked reads a paged list of resources like items, giving each entry
+// its link to the catalog or a search.
+func (c *Client) itemsLinked(ctx context.Context, userToken, storefront, path string, size, max int) ([]Item, error) {
+	var out []Item
+	_, err := pages(ctx, c, userToken, path, size, max, func(r resource) {
+		if it, ok := r.item(); ok {
+			it.URL = r.link(storefront)
+			out = append(out, it)
+		}
+	})
+	return out, err
 }
 
 // CatalogPlaylistTracks reads a catalog playlist's tracks, at most

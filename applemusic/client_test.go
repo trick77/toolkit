@@ -120,7 +120,7 @@ func TestPages_stopAtTheCapTruncated(t *testing.T) {
 	if err != nil || !truncated || len(list) != MaxPlaylists || len(*reqs) != MaxPlaylists/pageSize {
 		t.Fatalf("%d playlists, truncated %v, %d requests, %v", len(list), truncated, len(*reqs), err)
 	}
-	tracks, truncated, err := c.PlaylistTracks(context.Background(), "u", "p.1")
+	tracks, truncated, err := c.PlaylistTracks(context.Background(), "u", "ch", "p.1")
 	if err != nil || !truncated || len(tracks) != MaxTracks {
 		t.Fatalf("%d tracks, truncated %v, %v", len(tracks), truncated, err)
 	}
@@ -145,17 +145,112 @@ func TestPlaylist(t *testing.T) {
 
 func TestPlaylistTracks(t *testing.T) {
 	c, _, reqs := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"data":[{"id":"i.1","attributes":{"name":"Song","artistName":"Band","albumName":"LP","durationInMillis":225000}}]}`)
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"i.1","type":"library-songs","attributes":{"name":"Song","artistName":"Band","albumName":"LP","durationInMillis":225000},
+				"relationships":{"catalog":{"data":[{"id":"11","type":"songs","attributes":{"url":"https://music.apple.com/ch/album/lp/10?i=11"}}]}}},
+			{"id":"i.2","type":"library-songs","attributes":{"name":"Other","artistName":"Band"},
+				"relationships":{"catalog":{"data":[{"id":"12","type":"songs"}]}}},
+			{"id":"i.3","type":"library-songs","attributes":{"name":"Own Rip","artistName":"Band","playParams":{"catalogId":"13"}}},
+			{"id":"i.4","type":"library-songs","attributes":{"name":"Rip & [Live]","artistName":"Böse Band"}},
+			{"id":"i.5","type":"library-songs","attributes":{"name":"Gone","artistName":"Band","playParams":{"catalogId":"15"}},
+				"relationships":{"catalog":{"data":[]}}},
+			{"id":"i.6","type":"library-songs","attributes":{"albumName":"LP"}},
+			{"id":"i.7","type":"library-songs","attributes":{}}]}`)
 	})
-	got, truncated, err := c.PlaylistTracks(context.Background(), "u", "p.A/../x")
+	got, truncated, err := c.PlaylistTracks(context.Background(), "u", "ch", "p.A/../x")
 	if err != nil || truncated {
 		t.Fatal(err, truncated)
 	}
-	if len(got) != 1 || got[0].Artist != "Band" || got[0].Duration != 225*time.Second {
+	if len(got) != 7 || got[0].Artist != "Band" || got[0].Duration != 225*time.Second {
 		t.Fatalf("tracks = %+v", got)
 	}
-	if p := (*reqs)[0].path; !strings.HasPrefix(p, "/v1/me/library/playlists/p.A%2F..%2Fx/tracks") {
-		t.Errorf("id not escaped: %s", p)
+	want := []string{
+		"https://music.apple.com/ch/album/lp/10?i=11",
+		"https://music.apple.com/ch/song/12",
+		"https://music.apple.com/ch/song/13",
+		"https://music.apple.com/ch/search?term=Rip+%26+%5BLive%5D+B%C3%B6se+Band",
+		// An empty catalog relationship means the catalog dropped the entry:
+		// its playParams id would be a 404 page.
+		"https://music.apple.com/ch/search?term=Gone+Band",
+		"https://music.apple.com/ch/search?term=LP",
+		"",
+	}
+	for i, w := range want {
+		if got[i].URL != w {
+			t.Errorf("track %d url = %q, want %q", i, got[i].URL, w)
+		}
+	}
+	if p := (*reqs)[0].path; !strings.HasPrefix(p, "/v1/me/library/playlists/p.A%2F..%2Fx/tracks") ||
+		!strings.HasSuffix(p, "/tracks?include=catalog&limit=100") {
+		t.Errorf("id not escaped, include missing: %s", p)
+	}
+}
+
+// Apple refuses include=catalog on a later page: the tracks are read again
+// without it, not left twice.
+func TestPlaylistTracks_withoutIncludeOn400(t *testing.T) {
+	c, _, reqs := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("include") != "" {
+			if q.Get("offset") == "" {
+				_, _ = fmt.Fprint(w, `{"next":"/v1/me/library/playlists/p.1/tracks?offset=100","data":[
+					{"id":"i.1","type":"library-songs","attributes":{"name":"Song","artistName":"Band"}}]}`)
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"errors":[{"title":"Invalid Parameter Value"}]}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"i.1","type":"library-songs","attributes":{"name":"Song","artistName":"Band"}},
+			{"id":"i.2","type":"library-songs","attributes":{"name":"Rip","artistName":"Band","playParams":{"catalogId":"13"}}}]}`)
+	})
+	got, truncated, err := c.PlaylistTracks(context.Background(), "u", "ch", "p.1")
+	if err != nil || truncated || len(got) != 2 {
+		t.Fatalf("%+v %v %v", got, truncated, err)
+	}
+	if got[0].URL != "https://music.apple.com/ch/search?term=Song+Band" || got[1].URL != "https://music.apple.com/ch/song/13" {
+		t.Errorf("tracks = %+v", got)
+	}
+	r := *reqs
+	if len(r) != 3 {
+		t.Fatalf("requests %+v", r)
+	}
+	if r[0].path != "/v1/me/library/playlists/p.1/tracks?include=catalog&limit=100" ||
+		r[1].path != "/v1/me/library/playlists/p.1/tracks?offset=100&include=catalog&limit=100" ||
+		r[2].path != "/v1/me/library/playlists/p.1/tracks?limit=100" {
+		t.Errorf("requests %+v", r)
+	}
+}
+
+func TestPlaylistTracks_keepsIncludeAcrossPages(t *testing.T) {
+	c, _, reqs := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") == "" {
+			_, _ = fmt.Fprint(w, `{"next":"/v1/me/library/playlists/p.1/tracks?offset=100","data":[
+				{"id":"i.1","type":"library-songs","attributes":{"name":"Song","artistName":"Band"}}]}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"i.2","type":"library-songs","attributes":{"name":"Late","artistName":"Band","playParams":{"catalogId":"14"}}}]}`)
+	})
+	got, truncated, err := c.PlaylistTracks(context.Background(), "u", "ch", "p.1")
+	if err != nil || truncated || len(got) != 2 || got[1].URL != "https://music.apple.com/ch/song/14" {
+		t.Fatalf("%+v %v %v", got, truncated, err)
+	}
+	r := *reqs
+	if len(r) != 2 || r[0].path != "/v1/me/library/playlists/p.1/tracks?include=catalog&limit=100" ||
+		r[1].path != "/v1/me/library/playlists/p.1/tracks?offset=100&include=catalog&limit=100" {
+		t.Errorf("requests %+v", r)
+	}
+}
+
+func TestSearchURL(t *testing.T) {
+	for _, tc := range []struct{ storefront, term, want string }{
+		{"ch", "Rip & [Live] Böse Band", "https://music.apple.com/ch/search?term=Rip+%26+%5BLive%5D+B%C3%B6se+Band"},
+		{"", "Queen", "https://music.apple.com/search?term=Queen"},
+	} {
+		if got := SearchURL(tc.storefront, tc.term); got != tc.want {
+			t.Errorf("SearchURL(%q, %q) = %q, want %q", tc.storefront, tc.term, got, tc.want)
+		}
 	}
 }
 

@@ -124,6 +124,10 @@ type Track struct {
 	Artist   string
 	Album    string
 	Duration time.Duration
+	// URL is the catalog song's page, or a search for it when the library
+	// entry has no catalog song. Empty only for an entry without name,
+	// artist and album.
+	URL string
 }
 
 // Item is one catalog search hit, or one entry of the user's listening lists.
@@ -234,23 +238,35 @@ func (c *Client) Playlist(ctx context.Context, userToken, playlistID string) (Pl
 }
 
 // PlaylistTracks lists one library playlist's tracks in order, at most
-// MaxTracks; truncated says the playlist holds more.
-func (c *Client) PlaylistTracks(ctx context.Context, userToken, playlistID string) (tracks []Track, truncated bool, err error) {
-	type attrs struct {
-		Name             string `json:"name"`
-		ArtistName       string `json:"artistName"`
-		AlbumName        string `json:"albumName"`
-		DurationInMillis int64  `json:"durationInMillis"`
-	}
-	type entry struct {
-		Attributes attrs `json:"attributes"`
-	}
+// MaxTracks; truncated says the playlist holds more. Each track links to its
+// catalog song or a search for it. Whether the endpoint takes include=catalog
+// is not checked against the live API: a 400 reads the tracks again without
+// it, and a track then falls back to playParams.catalogId or the search link.
+func (c *Client) PlaylistTracks(ctx context.Context, userToken, storefront, playlistID string) (tracks []Track, truncated bool, err error) {
 	path := "/v1/me/library/playlists/" + url.PathEscape(playlistID) + "/tracks"
-	truncated, err = pages(ctx, c, userToken, path, pageSize, MaxTracks, func(e entry) {
-		a := e.Attributes
-		tracks = append(tracks, Track{Name: a.Name, Artist: a.ArtistName, Album: a.AlbumName, Duration: time.Duration(a.DurationInMillis) * time.Millisecond})
-	})
+	add := func(r resource) {
+		a := r.Attributes
+		tracks = append(tracks, Track{Name: a.Name, Artist: a.ArtistName, Album: a.AlbumName,
+			Duration: time.Duration(a.DurationInMillis) * time.Millisecond, URL: r.link(storefront)})
+	}
+	truncated, err = pages(ctx, c, userToken, path+"?include=catalog", pageSize, MaxTracks, add)
+	if errors.Is(err, ErrBadRequest) {
+		// The closure appended to the named result: start over, or a 400 on
+		// a later page leaves the first pages' tracks twice.
+		tracks = nil
+		truncated, err = pages(ctx, c, userToken, path, pageSize, MaxTracks, add)
+	}
 	return tracks, truncated, err
+}
+
+// SearchURL is an Apple Music search for term; without a storefront Apple
+// redirects to the visitor's own (checked 2026-11-29).
+func SearchURL(storefront, term string) string {
+	q := "/search?term=" + url.QueryEscape(term)
+	if storefront == "" {
+		return origin + q
+	}
+	return origin + "/" + url.PathEscape(storefront) + q
 }
 
 // SearchKinds are the catalog types Search accepts.
