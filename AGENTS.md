@@ -7,6 +7,7 @@
 - One module, one version line, a package per library. No nested go.mod: every new module costs release wiring.
   A library's dependencies land in every consumer's module graph (go.sum lines, not builds): keep them few, pure Go.
 - Consumers are the trick77 apps; a v0.x minor may break them. Breaking change = minor, say so in the release note.
+  The repo was briefly trick77/common: v0.1.0 carries that module path.
 - applemusic: one Client, two policies. loom's tunewire answers a user (Tries 1, RateLimitWait 5 s); reworm's import
   is a batch (Tries 4, no 429 wait: Apple's 429 window lasted ~3.5 h on 2026-11-04, retrying only prolongs it).
   Keep both callers' behavior when changing get.
