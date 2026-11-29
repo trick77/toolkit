@@ -80,7 +80,8 @@ func TestHeavyRotationAndRecentlyAdded_mixedKinds(t *testing.T) {
 				{"id":"ra.1","type":"stations","attributes":{"name":"Band Radio","url":"https://music.apple.com/ch/station/ra.1"}},
 				{"id":"x","type":"uploaded-audios","attributes":{"name":"Odd"}}]}`)
 		case "/v1/me/library/recently-added":
-			_, _ = fmt.Fprint(w, `{"data":[{"id":"l.1","type":"library-albums","attributes":{"name":"New LP","artistName":"Band","dateAdded":"2026-10-30T08:00:00Z"}}]}`)
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"l.1","type":"library-albums","attributes":{"name":"New LP","artistName":"Band","dateAdded":"2026-10-30T08:00:00Z"},
+				"relationships":{"catalog":{"data":[{"id":"77","type":"albums","attributes":{"url":"https://music.apple.com/ch/album/new-lp/77"}}]}}}]}`)
 		}
 	})
 	heavy, err := c.HeavyRotation(context.Background(), "u")
@@ -95,15 +96,45 @@ func TestHeavyRotationAndRecentlyAdded_mixedKinds(t *testing.T) {
 		"playlist:Apple Music:https://music.apple.com/ch/playlist/pl.1 | station::https://music.apple.com/ch/station/ra.1 | uploaded-audio::" {
 		t.Errorf("heavy = %s", got)
 	}
-	added, err := c.RecentlyAdded(context.Background(), "u")
-	if err != nil || len(added) != 1 || added[0].Kind != "album" || added[0].Added != "2026-10-30T08:00:00Z" {
+	added, err := c.RecentlyAdded(context.Background(), "u", "ch")
+	if err != nil || len(added) != 1 || added[0].Kind != "album" || added[0].Added != "2026-10-30T08:00:00Z" ||
+		added[0].URL != "https://music.apple.com/ch/album/new-lp/77" {
 		t.Fatalf("added = %+v, %v", added, err)
 	}
 	if p := (*reqs)[0].path; p != "/v1/me/history/heavy-rotation?include=artists&limit=10" {
 		t.Errorf("heavy path %s", p)
 	}
-	if p := (*reqs)[1].path; p != "/v1/me/library/recently-added?limit=25" {
+	if p := (*reqs)[1].path; p != "/v1/me/library/recently-added?include=catalog&limit=25" {
 		t.Errorf("added path %s", p)
+	}
+}
+
+// Apple refuses include=catalog with a 400: the list is read again without
+// it, an album falling back to a search and a library playlist keeping its
+// library page.
+func TestRecentlyAdded_withoutIncludeOn400(t *testing.T) {
+	c, _, reqs := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("include") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"errors":[{"title":"Invalid Parameter Value"}]}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"l.1","type":"library-albums","attributes":{"name":"New LP","artistName":"Band"}},
+			{"id":"l.2","type":"library-albums","attributes":{"name":"Chill Mix","curatorName":"Apple Music"}},
+			{"id":"p.X","type":"library-playlists","attributes":{"name":"Mine"}}]}`)
+	})
+	got, err := c.RecentlyAdded(context.Background(), "u", "ch")
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if got[0].URL != "https://music.apple.com/ch/search?term=New+LP+Band" ||
+		got[1].URL != "https://music.apple.com/ch/search?term=Chill+Mix+Apple+Music" ||
+		got[2].URL != "https://music.apple.com/library/playlist/p.X" {
+		t.Errorf("added = %+v", got)
+	}
+	if p := (*reqs)[1].path; p != "/v1/me/library/recently-added?limit=25" {
+		t.Errorf("requests %+v", *reqs)
 	}
 }
 
@@ -112,7 +143,7 @@ func TestListening_404IsEmptyAndAuthErrorsPass(t *testing.T) {
 	for name, call := range map[string]func() ([]Item, error){
 		"recent": func() ([]Item, error) { return c.RecentlyPlayed(context.Background(), "u") },
 		"heavy":  func() ([]Item, error) { return c.HeavyRotation(context.Background(), "u") },
-		"added":  func() ([]Item, error) { return c.RecentlyAdded(context.Background(), "u") },
+		"added":  func() ([]Item, error) { return c.RecentlyAdded(context.Background(), "u", "ch") },
 	} {
 		if got, err := call(); err != nil || len(got) != 0 {
 			t.Errorf("%s: %v %v", name, got, err)
