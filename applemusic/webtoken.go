@@ -176,16 +176,6 @@ func (s *Source) refresh(ctx context.Context, now time.Time, done chan struct{})
 	close(done)
 }
 
-// wait blocks until no fetch runs (tests).
-func (s *Source) wait() {
-	s.mu.Lock()
-	done := s.inflight
-	s.mu.Unlock()
-	if done != nil {
-		<-done
-	}
-}
-
 func later(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a
@@ -257,7 +247,7 @@ func Extract(bundle []byte, now time.Time) (Token, error) {
 	var best Token
 	for _, m := range jwtRe.FindAll(bundle, -1) {
 		parts := strings.Split(string(m), ".")
-		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 		if err != nil {
 			continue
 		}

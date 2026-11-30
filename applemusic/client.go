@@ -274,10 +274,6 @@ var SearchKinds = []string{"songs", "albums", "artists"}
 
 // Search looks term up in a storefront's catalog. It needs no user token.
 func (c *Client) Search(ctx context.Context, storefront, term string, kinds []string, limit int) ([]Item, error) {
-	q := url.Values{}
-	q.Set("term", term)
-	q.Set("types", strings.Join(kinds, ","))
-	q.Set("limit", strconv.Itoa(limit))
 	type hit struct {
 		Attributes struct {
 			Name             string  `json:"name"`
@@ -294,11 +290,7 @@ func (c *Client) Search(ctx context.Context, storefront, term string, kinds []st
 			Data []hit `json:"data"`
 		} `json:"results"`
 	}
-	path := "/v1/catalog/" + url.PathEscape(storefront) + "/search?" + q.Encode()
-	if err := c.get(ctx, "", path, &body); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil, nil
-		}
+	if err := c.search(ctx, storefront, term, strings.Join(kinds, ","), limit, &body); err != nil {
 		return nil, err
 	}
 	var out []Item
@@ -370,14 +362,23 @@ func pagesOf[D any](ctx context.Context, c *Client, userToken, path string, size
 		if path != "" && n == max {
 			return true, nil
 		}
-		if path != "" && !strings.HasPrefix(path, "/v1/") {
-			return false, fmt.Errorf("apple music: unexpected next link %q", path)
+		if err := checkNext(path); err != nil {
+			return false, err
 		}
 		if path != "" {
 			path = carry(path, want)
 		}
 	}
 	return false, nil
+}
+
+// checkNext refuses a next link outside the API: it would send the tokens
+// elsewhere.
+func checkNext(next string) error {
+	if next != "" && !strings.HasPrefix(next, "/v1/") {
+		return fmt.Errorf("apple music: unexpected next link %q", next)
+	}
+	return nil
 }
 
 // carry adds the first request's query parameters (limit, include) that a
