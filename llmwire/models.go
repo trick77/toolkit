@@ -156,11 +156,11 @@ func parseModelsPage(redact redactor, raw json.RawMessage) (_ []ModelEntry, _ []
 		return nil, nil, false, "", fmt.Errorf("llmwire: %w: decoding models listing: %w (body: %s)",
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
-	if len(w.Error) > 0 && !isJSONNull(w.Error) {
+	if jsonPresent(w.Error) {
 		return nil, nil, false, "", parseAPIErrorWith(redact, 0, raw)
 	}
 	var rows []json.RawMessage
-	if len(w.Data) == 0 || isJSONNull(w.Data) {
+	if !jsonPresent(w.Data) {
 		return nil, nil, false, "", fmt.Errorf("llmwire: %w: models listing carries no data list (body: %s)",
 			ErrResponseShape, bodySnippet(redact, raw))
 	}
@@ -219,7 +219,7 @@ func parseModelRows(rows []json.RawMessage) ([]ModelEntry, []Warning) {
 // nothing. Absent and null are plain nil, no warning, because a plain OpenAI
 // listing never carries the field.
 func limitField(model, name string, raw json.RawMessage, warnings *[]Warning) *int64 {
-	if len(raw) == 0 || isJSONNull(raw) {
+	if !jsonPresent(raw) {
 		return nil
 	}
 	unusable := func(why string) *int64 {

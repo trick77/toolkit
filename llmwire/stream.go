@@ -2,6 +2,7 @@ package llmwire
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -320,7 +321,12 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 			return
 		}
 		if name := firstInlineToolName(buf.String()); name != "" {
-			earlyName = map[eventKind]string{evContent: "content", evReasoning: "reasoning"}[kind]
+			switch kind {
+			case evContent:
+				earlyName = "content"
+			case evReasoning:
+				earlyName = "reasoning"
+			}
 			var tc toolCallDelta
 			tc.ID, tc.Type, tc.Function.Name = inlineToolCallID(0), "function", name
 			emit(streamEvent{kind: evToolCall, toolCall: tc})
@@ -365,7 +371,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		// A failure that arrived after the 200. Surfaced, not skipped: this
 		// frame carries no choices, so ignoring it yields a clean empty stream
 		// and the caller reports success with no answer.
-		if len(chunk.Error) > 0 && !isJSONNull(chunk.Error) {
+		if jsonPresent(chunk.Error) {
 			frameErr = parseAPIErrorWith(redact, 0, chunk.Error)
 			break
 		}
@@ -535,7 +541,14 @@ func (m *frameMeter) frame(res *StreamResult) {
 // isJSONNull reports whether raw is the literal null, so a `"error": null` field
 // is not mistaken for a reported error.
 func isJSONNull(raw json.RawMessage) bool {
-	return strings.TrimSpace(string(raw)) == "null"
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// jsonPresent reports whether raw carries a value: neither absent nor the
+// literal null.
+func jsonPresent(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && !bytes.Equal(t, []byte("null"))
 }
 
 // Reasons a request was cancelled from our side, used verbatim in the returned

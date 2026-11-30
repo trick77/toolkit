@@ -154,7 +154,7 @@ func parseChatResponseWith(redact redactor, raw json.RawMessage) (*ChatResponse,
 	// A 200 carrying an error object. Surfaced rather than read as an empty
 	// answer: the same shape inside a stream frame is already handled this way,
 	// and dropping it here would report success with no content.
-	if len(w.Error) > 0 && !isJSONNull(w.Error) {
+	if jsonPresent(w.Error) {
 		return nil, parseAPIErrorWith(redact, 0, raw)
 	}
 	// Never index Choices[0]: a choices-less 200 is exactly what the error case
@@ -192,7 +192,7 @@ func parseChatResponseWith(redact redactor, raw json.RawMessage) (*ChatResponse,
 // expects: a JSON string's value, or, for a server that sent an object or
 // array instead, that document's own text. Absent or null is "".
 func argumentsText(raw json.RawMessage) string {
-	if len(raw) == 0 || isJSONNull(raw) {
+	if !jsonPresent(raw) {
 		return ""
 	}
 	var s string

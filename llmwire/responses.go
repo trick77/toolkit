@@ -124,15 +124,7 @@ func renderResponsesBody(pl *wirePlan) ([]byte, error) {
 	if pl.encryptedReasoning {
 		body["include"] = []string{"reasoning.encrypted_content"}
 	}
-	if req.MaxTokens != nil {
-		body[pl.capParam] = *req.MaxTokens
-	}
-	if req.Temperature != nil {
-		body["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil {
-		body["top_p"] = *req.TopP
-	}
+	putSampling(body, pl)
 	renderResponsesReasoning(body, req.Reasoning)
 	if len(req.Tools) > 0 {
 		body["tools"] = renderResponsesTools(req.Tools)
@@ -146,11 +138,7 @@ func renderResponsesBody(pl *wirePlan) ([]byte, error) {
 	if pl.stream {
 		body["stream"] = true
 	}
-	// Last, by replacement, as on Chat Completions; the keys that may not be
-	// overridden were refused in plan.
-	for k, v := range req.ExtraBody {
-		body[k] = v
-	}
+	putExtra(body, req.ExtraBody)
 	return json.Marshal(body)
 }
 
@@ -362,7 +350,7 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
 	// A failure under a 200, the gateway's {"error":…} or a failed response.
-	if len(w.Error) > 0 && !isJSONNull(w.Error) {
+	if jsonPresent(w.Error) {
 		return turn{}, parseAPIErrorWith(redact, 0, w.Error)
 	}
 
@@ -477,7 +465,7 @@ func replayItem(it wireOutputItem) (json.RawMessage, bool) {
 			return nil, false
 		}
 		summary := it.Summary
-		if len(summary) == 0 || isJSONNull(summary) {
+		if !jsonPresent(summary) {
 			summary = json.RawMessage("[]")
 		}
 		v = map[string]any{"type": "reasoning", "id": it.ID, "summary": summary,
@@ -507,20 +495,35 @@ func replayItem(it wireOutputItem) (json.RawMessage, bool) {
 func responseItemCallIDs(items []json.RawMessage) ([]string, error) {
 	ids := []string{}
 	for i, raw := range items {
-		var it struct {
-			Type   string `json:"type"`
-			CallID string `json:"call_id"`
-		}
-		// null decodes into a struct without error, and would go out as a
-		// null input item.
-		if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") || json.Unmarshal(raw, &it) != nil {
-			return nil, fmt.Errorf("ResponseItems[%d] is not a JSON object; append Assistant() unmodified", i)
+		it, err := decodeItem(i, raw)
+		if err != nil {
+			return nil, err
 		}
 		if it.Type == "function_call" {
 			ids = append(ids, it.CallID)
 		}
 	}
 	return ids, nil
+}
+
+// itemHead is the part of a replay item the agreement and protocol checks read,
+// a Responses item and a Messages block alike.
+type itemHead struct {
+	Type   string `json:"type"`
+	Role   string `json:"role"`
+	ID     string `json:"id"`
+	CallID string `json:"call_id"`
+}
+
+// decodeItem reads ResponseItems[i]'s head, refusing anything but an object:
+// null decodes into a struct without error, and would go out as a null input
+// item.
+func decodeItem(i int, raw json.RawMessage) (itemHead, error) {
+	var it itemHead
+	if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") || json.Unmarshal(raw, &it) != nil {
+		return itemHead{}, fmt.Errorf("ResponseItems[%d] is not a JSON object; append Assistant() unmodified", i)
+	}
+	return it, nil
 }
 
 // responsesEvent is one `data:` frame of a Responses stream. Only what the
@@ -645,7 +648,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			emit(streamEvent{kind: evFinish, finishReason: t.finish})
 		case "response.failed":
 			var r wireResponse
-			if json.Unmarshal(ev.Response, &r) == nil && len(r.Error) > 0 && !isJSONNull(r.Error) {
+			if json.Unmarshal(ev.Response, &r) == nil && jsonPresent(r.Error) {
 				frameErr = parseAPIErrorWith(redact, 0, r.Error)
 			} else {
 				frameErr = fmt.Errorf("llmwire: %w: response.failed with no error object", ErrResponseShape)
@@ -653,7 +656,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		case "error":
 			frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
 		case "":
-			if len(ev.Error) > 0 && !isJSONNull(ev.Error) {
+			if jsonPresent(ev.Error) {
 				frameErr = parseAPIErrorWith(redact, 0, ev.Error)
 			}
 		}

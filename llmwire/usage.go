@@ -252,10 +252,10 @@ func (u wireUsage) reported() bool {
 // the zero Usage — "not reported" — and never an error: a usage field this
 // package cannot read must not fail a completion the caller already received.
 func parseUsage(raw json.RawMessage) Usage {
-	var w wireUsage
-	if len(raw) == 0 {
+	if !jsonPresent(raw) {
 		return Usage{}
 	}
+	var w wireUsage
 	if err := json.Unmarshal(raw, &w); err != nil {
 		// Keep the bytes anyway. They are the evidence for whatever shape this
 		// endpoint actually sent.

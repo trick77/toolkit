@@ -350,10 +350,13 @@ func validateBaseURL(raw string, allowLoopbackHTTP bool) error {
 		return fmt.Errorf("base_url %q has no host", raw)
 	case u.RawQuery != "" || u.Fragment != "" || u.User != nil:
 		return fmt.Errorf("base_url %q must be a bare root: no query, fragment or credentials", raw)
-	case strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/chat/completions"),
-		strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/responses"),
-		strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embeddings"):
-		return fmt.Errorf("base_url %q ends in a route; the client appends /chat/completions, /responses and /embeddings itself", raw)
+	}
+	path := strings.TrimRight(u.Path, "/")
+	for _, route := range []string{routeChat, routeResponses, routeMessages, routeEmbeddings, routeModels} {
+		if strings.HasSuffix(path, route) {
+			return fmt.Errorf("base_url %q ends in a route (%s); the client appends %s, %s, %s, %s and %s itself",
+				raw, route, routeChat, routeResponses, routeMessages, routeEmbeddings, routeModels)
+		}
 	}
 	return nil
 }

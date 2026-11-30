@@ -99,9 +99,7 @@ func renderMessagesBody(pl *wirePlan) ([]byte, error) {
 		"model":    pl.profile.WireModelID,
 		"messages": turns,
 	}
-	if req.MaxTokens != nil {
-		body[pl.capParam] = *req.MaxTokens
-	}
+	putSampling(body, pl)
 	if s := systemText(req.Messages, pl.systemInPlace); s != "" {
 		body["system"] = s
 		if pl.cacheSystem {
@@ -127,12 +125,6 @@ func renderMessagesBody(pl *wirePlan) ([]byte, error) {
 	if len(outputConfig) > 0 {
 		body["output_config"] = outputConfig
 	}
-	if req.Temperature != nil {
-		body["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil {
-		body["top_p"] = *req.TopP
-	}
 	if len(req.Stop) > 0 {
 		body["stop_sequences"] = req.Stop
 	}
@@ -146,9 +138,7 @@ func renderMessagesBody(pl *wirePlan) ([]byte, error) {
 	if pl.stream {
 		body["stream"] = true
 	}
-	for k, v := range req.ExtraBody {
-		body[k] = v
-	}
+	putExtra(body, req.ExtraBody)
 	return json.Marshal(body)
 }
 
@@ -408,7 +398,7 @@ func decodeMessage(redact redactor, raw json.RawMessage) (turn, error) {
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
 	// {"type":"error","error":{…}} under a 200, or a gateway's {"error":…}.
-	if len(w.Error) > 0 && !isJSONNull(w.Error) {
+	if jsonPresent(w.Error) {
 		return turn{}, parseAPIErrorWith(redact, 0, raw)
 	}
 	t := turn{model: w.Model, usage: parseMessagesUsage(w.Usage)}
@@ -497,7 +487,7 @@ func (a *assembler) into(t *turn) {
 // compactJSON is a tool input as the arguments string consumers read: the
 // object's text, "{}" for an absent one.
 func compactJSON(raw json.RawMessage) string {
-	if len(raw) == 0 || isJSONNull(raw) {
+	if !jsonPresent(raw) {
 		return "{}"
 	}
 	var buf bytes.Buffer
@@ -590,7 +580,7 @@ func (u *wireMessagesUsage) merge(later wireMessagesUsage) {
 // parseMessagesUsage decodes a usage object; absent or malformed is the zero
 // Usage, as parseUsage.
 func parseMessagesUsage(raw json.RawMessage) Usage {
-	if len(raw) == 0 || isJSONNull(raw) {
+	if !jsonPresent(raw) {
 		return Usage{}
 	}
 	var w wireMessagesUsage
@@ -634,12 +624,9 @@ func (w wireMessagesUsage) usage(raw json.RawMessage) Usage {
 func messagesItemCallIDs(items []json.RawMessage) ([]string, error) {
 	ids := []string{}
 	for i, raw := range items {
-		var it struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-		}
-		if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") || json.Unmarshal(raw, &it) != nil {
-			return nil, fmt.Errorf("ResponseItems[%d] is not a JSON object; append Assistant() unmodified", i)
+		it, err := decodeItem(i, raw)
+		if err != nil {
+			return nil, err
 		}
 		if it.Type == "tool_use" {
 			ids = append(ids, it.ID)
@@ -656,12 +643,9 @@ func messagesItemCallIDs(items []json.RawMessage) ([]string, error) {
 func itemsWire(items []json.RawMessage) (WireAPI, error) {
 	var wire WireAPI
 	for i, raw := range items {
-		var it struct {
-			Type string `json:"type"`
-			Role string `json:"role"`
-		}
-		if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") || json.Unmarshal(raw, &it) != nil {
-			return "", fmt.Errorf("ResponseItems[%d] is not a JSON object; append Assistant() unmodified", i)
+		it, err := decodeItem(i, raw)
+		if err != nil {
+			return "", err
 		}
 		this := WireMessages
 		if it.Role != "" || slices.Contains([]string{"reasoning", "function_call", "message"}, it.Type) {
@@ -815,7 +799,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		case "error":
 			frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
 		case "":
-			if len(ev.Error) > 0 && !isJSONNull(ev.Error) {
+			if jsonPresent(ev.Error) {
 				frameErr = parseAPIErrorWith(redact, 0, ev.Error)
 			}
 		}

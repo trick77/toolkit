@@ -2,6 +2,7 @@ package llmwire
 
 import (
 	"encoding/json"
+	"maps"
 	"time"
 )
 
@@ -390,12 +391,7 @@ func (r ChatRequest) clone() ChatRequest {
 	out.TopP = copyPtr(r.TopP)
 	out.MaxTokens = copyPtr(r.MaxTokens)
 	out.MaxAnswerTokens = copyPtr(r.MaxAnswerTokens)
-	if r.ExtraBody != nil {
-		out.ExtraBody = make(map[string]any, len(r.ExtraBody))
-		for k, v := range r.ExtraBody {
-			out.ExtraBody[k] = v
-		}
-	}
+	out.ExtraBody = maps.Clone(r.ExtraBody)
 	return out
 }
 

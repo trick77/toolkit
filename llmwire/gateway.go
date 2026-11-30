@@ -2,6 +2,7 @@ package llmwire
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -88,10 +89,7 @@ func (r *Registry) viaGateway(routes map[string]string) (*Registry, error) {
 		return nil, fmt.Errorf("llmwire: this registry has no %q provider, so %s cannot route through it",
 			gatewayProvider, GatewayModelsEnv)
 	}
-	out := &Registry{byID: make(map[string]*Profile, len(r.byID)), providers: r.providers}
-	for k, v := range r.byID {
-		out.byID[k] = v
-	}
+	out := &Registry{byID: maps.Clone(r.byID), providers: r.providers}
 	for _, id := range sortedKeys(routes) {
 		base, ok := r.byID[id]
 		if !ok {

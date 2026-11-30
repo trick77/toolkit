@@ -267,7 +267,7 @@ func parseEmbedResponseWith(redact redactor, raw json.RawMessage, want int) (*em
 		return nil, fmt.Errorf("llmwire: %w: decoding embeddings response: %w (body: %s)",
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
-	if len(w.Error) > 0 && !isJSONNull(w.Error) {
+	if jsonPresent(w.Error) {
 		return nil, parseAPIErrorWith(redact, 0, raw)
 	}
 	if len(w.Data) != want {

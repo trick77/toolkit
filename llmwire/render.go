@@ -1,6 +1,9 @@
 package llmwire
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"maps"
+)
 
 // Wire rendering: a coerced request becomes the JSON body.
 //
@@ -29,19 +32,7 @@ func renderChatBody(pl *wirePlan) ([]byte, error) {
 		"messages": renderMessages(req.Messages),
 	}
 
-	// The single most expensive line in this package. One endpoint accepts
-	// max_completion_tokens and silently IGNORES it — a cap of 16 returned 481
-	// completion tokens with finish_reason "stop" — so the name comes from the
-	// profile and exactly one of the two spellings is ever emitted.
-	if req.MaxTokens != nil {
-		body[pl.capParam] = *req.MaxTokens
-	}
-	if req.Temperature != nil {
-		body["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil {
-		body["top_p"] = *req.TopP
-	}
+	putSampling(body, pl)
 	if len(req.Stop) > 0 {
 		body["stop"] = req.Stop
 	}
@@ -65,17 +56,41 @@ func renderChatBody(pl *wirePlan) ([]byte, error) {
 		}
 	}
 
-	// Last, and by replacement. The whole point of ExtraBody is reaching a
-	// parameter this package does not model, so a caller key that collides with a
-	// generated one wins — deliberately, and documented on the field. Top-level
-	// only: a deep merge would leave a half-generated nested object that neither
-	// side asked for. The four keys that may not be overridden (stream,
-	// stream_options, model, the other cap spelling) were refused in plan, so
-	// nothing here has to check.
-	for k, v := range req.ExtraBody {
-		body[k] = v
-	}
+	putExtra(body, req.ExtraBody)
 	return json.Marshal(body)
+}
+
+// putSampling writes the output cap, temperature and top_p, as every protocol
+// spells them.
+//
+// The cap is the single most expensive line in this package. One endpoint
+// accepts max_completion_tokens and silently IGNORES it — a cap of 16 returned
+// 481 completion tokens with finish_reason "stop" — so the name comes from the
+// profile and exactly one of the two spellings is ever emitted.
+func putSampling(body map[string]any, pl *wirePlan) {
+	req := pl.req
+	if req.MaxTokens != nil {
+		body[pl.capParam] = *req.MaxTokens
+	}
+	if req.Temperature != nil {
+		body["temperature"] = *req.Temperature
+	}
+	if req.TopP != nil {
+		body["top_p"] = *req.TopP
+	}
+}
+
+// putExtra merges ExtraBody into a rendered body; every renderer calls it last.
+//
+// Last, and by replacement. The whole point of ExtraBody is reaching a
+// parameter this package does not model, so a caller key that collides with a
+// generated one wins — deliberately, and documented on the field. Top-level
+// only: a deep merge would leave a half-generated nested object that neither
+// side asked for. The keys that may not be overridden (on Chat Completions
+// stream, stream_options, model, the other cap spelling) were refused in plan,
+// so nothing here has to check.
+func putExtra(body, extra map[string]any) {
+	maps.Copy(body, extra)
 }
 
 // renderMessages encodes the conversation.
