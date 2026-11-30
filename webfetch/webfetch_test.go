@@ -1327,3 +1327,224 @@ func TestFetch_SelectorPathDropsJavascriptLinks(t *testing.T) {
 		t.Fatalf("selector on a javascript: link: got:\n%s", out)
 	}
 }
+
+// csvRows builds a CSV body well over the MaxLength used in the tests.
+func csvRows() string {
+	var b strings.Builder
+	b.WriteString("id,name,value\n")
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&b, "%d,name-%02d,%d\n", i, i, i*7)
+	}
+	return b.String()
+}
+
+func TestFetchResult_RawBodyFull(t *testing.T) {
+	allowLoopback(t)
+	csv := csvRows()
+	if len(csv) <= 50 {
+		t.Fatalf("precondition: body should exceed MaxLength 50, got %d bytes", len(csv))
+	}
+	srv := serve(t, "text/csv", []byte(csv))
+	opts := Options{MaxLength: 50}
+
+	res, err := FetchResult(context.Background(), srv.URL+"/data.csv", opts)
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if !res.Raw {
+		t.Fatal("a raw content type must set Raw")
+	}
+	if !bytes.Equal(res.Body, []byte(csv)) {
+		t.Fatalf("Body is %d bytes, want the whole %d-byte body", len(res.Body), len(csv))
+	}
+	if res.ContentType != "text/csv" {
+		t.Fatalf("ContentType = %q, want text/csv", res.ContentType)
+	}
+	if !strings.Contains(res.Text, "Content truncated") {
+		t.Fatalf("expected paged Text with the truncation note, got:\n%s", res.Text)
+	}
+	// Text is exactly what Fetch returns for the same server and options.
+	text, err := Fetch(context.Background(), srv.URL+"/data.csv", opts)
+	if err != nil {
+		t.Fatalf("Fetch error: %v", err)
+	}
+	if res.Text != text {
+		t.Fatalf("Text differs from Fetch:\n%q\nvs\n%q", res.Text, text)
+	}
+}
+
+func TestFetchResult_PlainTextRawBody(t *testing.T) {
+	allowLoopback(t)
+	csv := csvRows()
+	srv := serve(t, "text/plain", []byte(csv))
+
+	res, err := FetchResult(context.Background(), srv.URL+"/data.txt", Options{})
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if !res.Raw {
+		t.Fatal("a raw content type must set Raw")
+	}
+	if !bytes.Equal(res.Body, []byte(csv)) {
+		t.Fatalf("Body is %d bytes, want the whole %d-byte body", len(res.Body), len(csv))
+	}
+	if res.ContentType != "text/plain" {
+		t.Fatalf("ContentType = %q, want text/plain", res.ContentType)
+	}
+}
+
+func TestFetchResult_RawBodyKeepsServerBytes(t *testing.T) {
+	allowLoopback(t)
+	// windows-1252: "Zürich" sends 0xFC for the ü, which is not valid UTF-8.
+	body := []byte("city\nZ\xfcrich\n")
+	srv := serve(t, "text/csv; charset=windows-1252", body)
+
+	res, err := FetchResult(context.Background(), srv.URL+"/data.csv", Options{})
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if !res.Raw {
+		t.Fatal("a raw content type must set Raw")
+	}
+	if !bytes.Equal(res.Body, body) {
+		t.Fatalf("Body = %q, want the bytes as sent %q", res.Body, body)
+	}
+	if res.ContentType != "text/csv; charset=windows-1252" {
+		t.Fatalf("ContentType = %q, want text/csv; charset=windows-1252", res.ContentType)
+	}
+	// Text is still the charset-decoded form.
+	if !strings.Contains(res.Text, "Zürich") {
+		t.Fatalf("expected the decoded text, got:\n%q", res.Text)
+	}
+}
+
+func TestFetchResult_EmptyRawBody(t *testing.T) {
+	allowLoopback(t)
+	srv := serve(t, "text/csv", nil)
+
+	res, err := FetchResult(context.Background(), srv.URL+"/empty.csv", Options{})
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if !res.Raw {
+		t.Fatal("an empty raw file must still set Raw")
+	}
+	if len(res.Body) != 0 {
+		t.Fatalf("Body = %q, want empty", res.Body)
+	}
+	if !strings.Contains(res.Text, "<error>No more content available.</error>") {
+		t.Fatalf("unexpected Text:\n%s", res.Text)
+	}
+}
+
+func TestFetchResult_HTMLEmptyBody(t *testing.T) {
+	allowLoopback(t)
+	page := `<!doctype html><html><head><title>T</title></head><body>
+		<article><h1>Hello World</h1><p>This is the main content of the article that readability should keep because it is long enough to be considered the primary body text of the page.</p></article>
+		</body></html>`
+	srv := serve(t, "text/html; charset=utf-8", []byte(page))
+
+	res, err := FetchResult(context.Background(), srv.URL+"/page", Options{})
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if res.Raw {
+		t.Fatal("a simplified page must not set Raw")
+	}
+	if res.Body != nil {
+		t.Fatalf("a simplified page must have a nil Body, got %d bytes", len(res.Body))
+	}
+	if res.ContentType != "text/html; charset=utf-8" {
+		t.Fatalf("ContentType = %q, want text/html; charset=utf-8", res.ContentType)
+	}
+	text, err := Fetch(context.Background(), srv.URL+"/page", Options{})
+	if err != nil {
+		t.Fatalf("Fetch error: %v", err)
+	}
+	if res.Text != text {
+		t.Fatalf("Text differs from Fetch:\n%q\nvs\n%q", res.Text, text)
+	}
+}
+
+func TestFetchResult_PDFHandlerEmptyBody(t *testing.T) {
+	allowLoopback(t)
+	srv := serve(t, "application/pdf", []byte("%PDF-1.4\nopaque body"))
+
+	res, err := FetchResult(context.Background(), srv.URL+"/doc.pdf", Options{
+		PDFHandler: func(context.Context, []byte) (string, error) { return "EXTRACTED-TEXT", nil },
+	})
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if res.Raw {
+		t.Fatal("a handler-extracted PDF must not set Raw")
+	}
+	if res.Body != nil {
+		t.Fatalf("a handler-extracted PDF must have a nil Body, got %d bytes", len(res.Body))
+	}
+	if res.ContentType != "application/pdf" {
+		t.Fatalf("ContentType = %q, want application/pdf", res.ContentType)
+	}
+	if !strings.HasSuffix(res.Text, "\nEXTRACTED-TEXT") {
+		t.Fatalf("expected the handler's text, got:\n%s", res.Text)
+	}
+}
+
+func TestFetchResult_PDFRawBody(t *testing.T) {
+	allowLoopback(t)
+	pdfBytes := []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\nopaque body")
+	srv := serve(t, "application/pdf", pdfBytes)
+
+	// No handler: the PDF takes the raw branch, so Body carries the bytes.
+	res, err := FetchResult(context.Background(), srv.URL+"/doc.pdf", Options{})
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if !res.Raw {
+		t.Fatal("a PDF without a handler must set Raw")
+	}
+	if !bytes.Equal(res.Body, pdfBytes) {
+		t.Fatalf("Body = %q, want the raw PDF body %q", res.Body, pdfBytes)
+	}
+	if res.ContentType != "application/pdf" {
+		t.Fatalf("ContentType = %q, want application/pdf", res.ContentType)
+	}
+}
+
+func TestFetchResult_StartIndexKeepsFullBody(t *testing.T) {
+	allowLoopback(t)
+	csv := csvRows()
+	srv := serve(t, "text/csv", []byte(csv))
+	opts := Options{StartIndex: 100, MaxLength: 50}
+
+	res, err := FetchResult(context.Background(), srv.URL+"/data.csv", opts)
+	if err != nil {
+		t.Fatalf("FetchResult error: %v", err)
+	}
+	if !bytes.Equal(res.Body, []byte(csv)) {
+		t.Fatalf("Body must ignore StartIndex, got %d of %d bytes", len(res.Body), len(csv))
+	}
+	text, err := Fetch(context.Background(), srv.URL+"/data.csv", opts)
+	if err != nil {
+		t.Fatalf("Fetch error: %v", err)
+	}
+	if res.Text != text {
+		t.Fatalf("Text differs from Fetch:\n%q\nvs\n%q", res.Text, text)
+	}
+}
+
+func TestFetchResult_ErrorZeroValue(t *testing.T) {
+	allowLoopback(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	res, err := FetchResult(context.Background(), srv.URL+"/missing", Options{})
+	if err == nil {
+		t.Fatal("expected an error for status 404")
+	}
+	if res.Text != "" || res.ContentType != "" || res.Raw || res.Body != nil {
+		t.Fatalf("error path must return the zero Result, got %+v", res)
+	}
+}

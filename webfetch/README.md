@@ -16,6 +16,19 @@ out, err := webfetch.Fetch(ctx, "https://example.com/article", webfetch.Options{
 })
 ```
 
+`FetchResult` takes the same arguments and returns a
+`Result{Text, ContentType, Body, Raw}`. `Text` is exactly what `Fetch` returns.
+When the content was returned raw (`Raw` is true: non-HTML types, `Raw`, a PDF
+without `PDFHandler`), `Body` is the body as the server sent it, a `[]byte` still
+in `ContentType`'s charset, not cut by `MaxLength` or `StartIndex` — for a caller
+that hands the file on instead of showing it to the model:
+
+```go
+res, err := webfetch.FetchResult(ctx, "https://example.com/data.csv", webfetch.Options{})
+// res.Text is the wrapped, paged output; res.ContentType is "text/csv";
+// res.Raw is true and res.Body the whole CSV, byte for byte.
+```
+
 ## What's different from upstream `mcp-server-fetch`
 
 Same tool contract — identical `fetch` schema, the `Contents of <url>:` wrapper,

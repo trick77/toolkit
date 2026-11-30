@@ -175,6 +175,28 @@ type Options struct {
 	ExcludeSelectors []string
 }
 
+// Result is what FetchResult returns.
+//
+// Body exists because Text stays the model-facing slice: a caller that passes a
+// fetched data file to another tool (e.g. a sandbox) needs it whole and must not
+// fetch twice.
+type Result struct {
+	// Text is exactly what Fetch returns: the wrapped, paged, model-facing text.
+	Text string
+	// ContentType is the response's Content-Type header, as sent ("" if absent).
+	ContentType string
+	// Raw is true when the content went out raw, behind the "cannot be
+	// simplified" note: non-HTML types, the Raw option, a PDF without
+	// PDFHandler. It is false when the page was simplified to Markdown or a
+	// PDFHandler extracted it.
+	Raw bool
+	// Body is, when Raw, the body exactly as the server sent it, bounded only by
+	// MaxBodyBytes, never by MaxLength or StartIndex. It is the bytes, not the
+	// charset-decoded text: ContentType's charset applies to it. nil when the
+	// content was simplified. It may be empty with Raw true (an empty file).
+	Body []byte
+}
+
 // Fetch fetches the URL, extracts/keeps the content, applies
 // start_index/max_length paging, and returns the text wrapped as
 // "<prefix>Contents of <url>:\n<content>". Outbound connections are restricted
@@ -184,16 +206,25 @@ type Options struct {
 // response body over MaxBodyBytes (or MaxPDFBytes), or (with PDFHandler) a PDF
 // the handler fails on or that yields no text. Callers that have an alternate reader (e.g.
 // a headless-browser fallback) should treat a non-nil error as "try the
-// fallback".
+// fallback". Fetch is FetchResult's Text alone; see it for the Content-Type and
+// the unpaged body.
 func Fetch(ctx context.Context, rawURL string, opts Options) (string, error) {
+	r, err := FetchResult(ctx, rawURL, opts)
+	return r.Text, err
+}
+
+// FetchResult is Fetch plus the response Content-Type and, for content returned
+// raw, the whole decoded body (see Result's Body). It has the same error
+// contract as Fetch: on any error it returns the zero Result.
+func FetchResult(ctx context.Context, rawURL string, opts Options) (Result, error) {
 	if strings.TrimSpace(rawURL) == "" {
-		return "", fmt.Errorf("URL is required")
+		return Result{}, fmt.Errorf("URL is required")
 	}
 	opts = opts.withDefaults()
 
-	content, prefix, err := fetchURL(ctx, rawURL, opts)
+	content, prefix, contentType, body, raw, err := fetchURL(ctx, rawURL, opts)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 
 	// Character (code-point) indexing, matching Python str slicing. Upstream
@@ -206,7 +237,12 @@ func Fetch(ctx context.Context, rawURL string, opts Options) (string, error) {
 	} else if remaining := total - (opts.StartIndex + got); got == opts.MaxLength && remaining > 0 {
 		out += fmt.Sprintf("\n\n<error>Content truncated. Call the fetch tool with a start_index of %d to get more content.</error>", opts.StartIndex+got)
 	}
-	return fmt.Sprintf("%sContents of %s:\n%s", prefix, rawURL, out), nil
+	return Result{
+		Text:        fmt.Sprintf("%sContents of %s:\n%s", prefix, rawURL, out),
+		ContentType: contentType,
+		Raw:         raw,
+		Body:        body,
+	}, nil
 }
 
 // withDefaults resolves the zero-value defaults: the autonomous User-Agent,
@@ -234,8 +270,11 @@ func (o Options) withDefaults() Options {
 // fetchURL fetches the URL with already-resolved opts. content is either
 // extracted Markdown or the raw body, always valid UTF-8; prefix is the
 // non-empty note prepended for non-simplifiable content types, matching
-// upstream.
-func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix string, err error) {
+// upstream. contentType is the response's Content-Type header as sent ("" if
+// absent). body is the response body exactly as read, undecoded, and raw says
+// the content is that body: both are set only on the raw branch, and body is
+// nil, raw false on the HTML-extraction and PDF-handler paths.
+func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix, contentType string, body []byte, raw bool, err error) {
 	client := &http.Client{
 		Timeout:       fetchTimeout,
 		Transport:     sharedTransport(),
@@ -243,41 +282,41 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", "", fetchErr(rawURL, err)
+		return "", "", "", nil, false, fetchErr(rawURL, err)
 	}
 	req.Header.Set("User-Agent", opts.UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fetchErr(rawURL, err)
+		return "", "", "", nil, false, fetchErr(rawURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return "", "", fmt.Errorf("Failed to fetch %s - status code %d", rawURL, resp.StatusCode) //nolint:staticcheck // ST1005: upstream contract
+		return "", "", "", nil, false, fmt.Errorf("Failed to fetch %s - status code %d", rawURL, resp.StatusCode) //nolint:staticcheck // ST1005: upstream contract
 	}
 
 	// A PDF is recognised by its magic bytes alone, never by the Content-Type
 	// header, so a mislabelled body cannot claim the larger PDF cap. Peeking
 	// lets the cap be chosen before the body is read.
-	var body io.Reader = resp.Body
+	var src io.Reader = resp.Body
 	isPDF := false
 	if opts.PDFHandler != nil && !opts.Raw {
 		br := bufio.NewReader(resp.Body)
 		magic, _ := br.Peek(len(pdfMagic))
 		isPDF = bytes.Equal(magic, pdfMagic)
-		body = br
+		src = br
 	}
 	limit := opts.MaxBodyBytes
 	if isPDF {
 		limit = opts.MaxPDFBytes
 	}
 	if limit > 0 && resp.ContentLength > limit {
-		return "", "", fetchErr(rawURL, errBodyTooLarge(limit))
+		return "", "", "", nil, false, fetchErr(rawURL, errBodyTooLarge(limit))
 	}
-	bodyBytes, err := readBody(body, limit)
+	bodyBytes, err := readBody(src, limit)
 	if err != nil {
-		return "", "", fetchErr(rawURL, err)
+		return "", "", "", nil, false, fetchErr(rawURL, err)
 	}
-	contentType := resp.Header.Get("content-type")
+	contentType = resp.Header.Get("content-type")
 
 	// PDF handling runs on the raw bytes, before charset decoding (which would
 	// corrupt binary content). Raw takes precedence, matching the option's doc.
@@ -287,14 +326,14 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 			pdfErr = errors.New("no extractable text")
 		}
 		if pdfErr != nil {
-			return "", "", fmt.Errorf("Failed to extract PDF %s: %w", rawURL, pdfErr) //nolint:staticcheck // ST1005: matches the upstream-style messages
+			return "", "", "", nil, false, fmt.Errorf("Failed to extract PDF %s: %w", rawURL, pdfErr) //nolint:staticcheck // ST1005: matches the upstream-style messages
 		}
-		return strings.ToValidUTF8(strings.TrimSpace(text), "�"), "", nil
+		return strings.ToValidUTF8(strings.TrimSpace(text), "�"), "", contentType, nil, false, nil
 	}
 
 	pageRaw, err := decodeBody(bodyBytes, contentType)
 	if err != nil {
-		return "", "", fetchErr(rawURL, err)
+		return "", "", "", nil, false, fetchErr(rawURL, err)
 	}
 
 	// Upstream: '"<html" in page_raw[:100]' — a character slice, not bytes.
@@ -305,9 +344,9 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 	if isPageHTML && !opts.Raw {
 		// Links resolve against the final URL (after redirects); the wrapper
 		// keeps the requested URL, as upstream does.
-		return extractContentFromHTML(pageRaw, resp.Request.URL, opts), "", nil
+		return extractContentFromHTML(pageRaw, resp.Request.URL, opts), "", contentType, nil, false, nil
 	}
-	return pageRaw, fmt.Sprintf("Content type %s cannot be simplified to markdown, but here is the raw content:\n", contentType), nil
+	return pageRaw, fmt.Sprintf("Content type %s cannot be simplified to markdown, but here is the raw content:\n", contentType), contentType, bodyBytes, true, nil
 }
 
 // checkRedirect follows up to maxRedirects hops, matching httpx's default
