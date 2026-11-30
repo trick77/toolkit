@@ -92,12 +92,18 @@ func firstInlineToolName(content string) string {
 
 // containsInlineToolMarker reports whether s carries any inline marker.
 func containsInlineToolMarker(s string) bool {
+	return firstInlineMarker(s) >= 0
+}
+
+// firstInlineMarker is the index of the earliest inline marker in s, or -1.
+func firstInlineMarker(s string) int {
+	first := -1
 	for _, m := range inlineToolCallMarkers {
-		if strings.Contains(s, m) {
-			return true
+		if idx := strings.Index(s, m); idx >= 0 && (first < 0 || idx < first) {
+			first = idx
 		}
 	}
-	return false
+	return first
 }
 
 // cutAtFirstInlineMarker truncates s at the earliest inline marker, mirroring what
@@ -105,12 +111,7 @@ func containsInlineToolMarker(s string) bool {
 // (truncated or malformed): the parser leaves that markup in place, and this keeps
 // it out of the returned text. A no-op when no marker is present.
 func cutAtFirstInlineMarker(s string) string {
-	cut := -1
-	for _, m := range inlineToolCallMarkers {
-		if idx := strings.Index(s, m); idx >= 0 && (cut < 0 || idx < cut) {
-			cut = idx
-		}
-	}
+	cut := firstInlineMarker(s)
 	if cut < 0 {
 		return s
 	}
@@ -299,13 +300,7 @@ func (g *inlineGate) push(delta string) string {
 		return ""
 	}
 	g.buffer += delta
-	earliest := -1
-	for _, m := range inlineToolCallMarkers {
-		if idx := strings.Index(g.buffer, m); idx >= 0 && (earliest < 0 || idx < earliest) {
-			earliest = idx
-		}
-	}
-	if earliest >= 0 {
+	if earliest := firstInlineMarker(g.buffer); earliest >= 0 {
 		out := g.buffer[:earliest]
 		g.buffer = ""
 		g.suppressed = true
@@ -386,8 +381,10 @@ func recoverInline(content, reasoning string, native int) inlineRecovery {
 		}
 		if len(r.calls) == 0 {
 			r.channel = ""
+		} else if r.channel == "content" {
+			r.blocks = inlineMarkerCount(content)
 		} else {
-			r.blocks = inlineMarkerCount(map[string]string{"content": content, "reasoning": reasoning}[r.channel])
+			r.blocks = inlineMarkerCount(reasoning)
 		}
 	}
 	r.content = cutAtFirstInlineMarker(content)

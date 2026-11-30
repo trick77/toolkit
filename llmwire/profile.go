@@ -967,12 +967,7 @@ func (p Profile) String() string {
 func (p *Profile) clone() *Profile {
 	out := *p
 	out.Reasoning.EffortValues = append([]string(nil), p.Reasoning.EffortValues...)
-	if p.Reasoning.Overhead != nil {
-		out.Reasoning.Overhead = make(map[string]int, len(p.Reasoning.Overhead))
-		for k, v := range p.Reasoning.Overhead {
-			out.Reasoning.Overhead[k] = v
-		}
-	}
+	out.Reasoning.Overhead = maps.Clone(p.Reasoning.Overhead)
 	out.Tools.ToolChoiceValues = append([]string(nil), p.Tools.ToolChoiceValues...)
 	out.FinishReasonsExtra = append([]string(nil), p.FinishReasonsExtra...)
 	out.Temperature.ForcedValue = copyPtr(p.Temperature.ForcedValue)

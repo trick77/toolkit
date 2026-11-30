@@ -224,10 +224,7 @@ func New(cfg Config) *Client {
 			},
 		}
 	}
-	headers := make(map[string]string, len(cfg.Headers))
-	for k, v := range cfg.Headers {
-		headers[k] = v
-	}
+	headers := maps.Clone(cfg.Headers)
 	c := &Client{
 		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
 		apiKey:    cfg.APIKey,
