@@ -93,7 +93,7 @@ func (r resource) item() (Item, bool) {
 	if !ok {
 		kind = strings.TrimSuffix(strings.TrimPrefix(r.Type, "library-"), "s")
 	}
-	it := Item{ID: r.ID, Kind: kind, Name: a.Name, Artist: a.ArtistName, Album: a.AlbumName, Released: a.ReleaseDate,
+	it := Item{ID: r.ID, Kind: kind, Name: a.Name, Album: a.AlbumName, Released: a.ReleaseDate,
 		Added: a.DateAdded, Duration: time.Duration(a.DurationInMillis) * time.Millisecond,
 		Artwork: a.Artwork.at(artworkSize)}
 	// Only a catalog resource's artists are catalog artists: a library
@@ -201,10 +201,10 @@ func isCatalogID(id string) bool {
 }
 
 // items reads a paged list of resources, at most max, skipping nameless
-// ones.
-func (c *Client) items(ctx context.Context, userToken, path string, size, max int) ([]Item, error) {
+// ones. emptyOn404 is pagesOf's.
+func (c *Client) items(ctx context.Context, userToken, path string, size, max int, emptyOn404 bool) ([]Item, error) {
 	var out []Item
-	_, err := pages(ctx, c, userToken, path, size, max, func(r resource) {
+	_, err := pagesOf(ctx, c, userToken, path, size, max, emptyOn404, func(r resource) {
 		if it, ok := r.item(); ok {
 			out = append(out, it)
 		}
@@ -229,9 +229,9 @@ func (c *Client) HeavyRotation(ctx context.Context, userToken string) ([]Item, e
 // not hold. Whether these endpoints take the include is not documented; a 400
 // reads the list again without it.
 func (c *Client) itemsWithArtists(ctx context.Context, userToken, path string, size, max int) ([]Item, error) {
-	items, err := c.items(ctx, userToken, path+"?include=artists", size, max)
+	items, err := c.items(ctx, userToken, path+"?include=artists", size, max, true)
 	if errors.Is(err, ErrBadRequest) {
-		return c.items(ctx, userToken, path, size, max)
+		return c.items(ctx, userToken, path, size, max, true)
 	}
 	return items, err
 }
@@ -268,15 +268,9 @@ func (c *Client) itemsLinked(ctx context.Context, userToken, storefront, path st
 func (c *Client) CatalogPlaylistTracks(ctx context.Context, userToken, storefront, playlistID string) ([]Item, error) {
 	path := "/v1/catalog/" + url.PathEscape(storefront) + "/playlists/" + url.PathEscape(playlistID) + "/tracks"
 	// A 404 here is a mix Apple does not know (ErrNotFound), not an empty one.
-	var out []Item
 	// One page of MaxMixTracks: a mix is short, and a second round trip would
 	// eat into the tool's deadline.
-	_, err := pagesOf(ctx, c, userToken, path, MaxMixTracks, MaxMixTracks, false, func(r resource) {
-		if it, ok := r.item(); ok {
-			out = append(out, it)
-		}
-	})
-	return out, err
+	return c.items(ctx, userToken, path, MaxMixTracks, MaxMixTracks, false)
 }
 
 // Recommendation is one of Apple's personal picks ("Made for You", "New

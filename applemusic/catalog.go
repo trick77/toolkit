@@ -3,7 +3,6 @@ package applemusic
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -126,8 +125,8 @@ func (c *Client) songPages(ctx context.Context, path string) ([]Song, error) {
 			}
 		}
 		path = page.Next
-		if path != "" && !strings.HasPrefix(path, "/v1/") {
-			return nil, fmt.Errorf("apple music: unexpected next link %q", path)
+		if err := checkNext(path); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
