@@ -47,6 +47,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/andybalholm/cascadia"
 	"github.com/trick77/toolkit/webfetch/internal/readability"
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 	"golang.org/x/text/unicode/norm"
 )
@@ -222,7 +223,7 @@ func FetchResult(ctx context.Context, rawURL string, opts Options) (Result, erro
 	}
 	opts = opts.withDefaults()
 
-	content, prefix, contentType, body, raw, err := fetchURL(ctx, rawURL, opts)
+	f, err := fetchURL(ctx, rawURL, opts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -231,17 +232,17 @@ func FetchResult(ctx context.Context, rawURL string, opts Options) (Result, erro
 	// checks "start_index >= len(content)" and then "not truncated_content";
 	// with max_length > 0 the second is implied by the first, so one empty
 	// check covers both.
-	out, got, total := sliceRunes(content, opts.StartIndex, opts.MaxLength)
+	out, got, total := sliceRunes(f.content, opts.StartIndex, opts.MaxLength)
 	if out == "" {
 		out = errNoMoreContent
 	} else if remaining := total - (opts.StartIndex + got); got == opts.MaxLength && remaining > 0 {
 		out += fmt.Sprintf("\n\n<error>Content truncated. Call the fetch tool with a start_index of %d to get more content.</error>", opts.StartIndex+got)
 	}
 	return Result{
-		Text:        fmt.Sprintf("%sContents of %s:\n%s", prefix, rawURL, out),
-		ContentType: contentType,
-		Raw:         raw,
-		Body:        body,
+		Text:        fmt.Sprintf("%sContents of %s:\n%s", f.prefix, rawURL, out),
+		ContentType: f.contentType,
+		Raw:         f.raw,
+		Body:        f.body,
 	}, nil
 }
 
@@ -267,14 +268,21 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// fetchURL fetches the URL with already-resolved opts. content is either
-// extracted Markdown or the raw body, always valid UTF-8; prefix is the
-// non-empty note prepended for non-simplifiable content types, matching
-// upstream. contentType is the response's Content-Type header as sent ("" if
-// absent). body is the response body exactly as read, undecoded, and raw says
-// the content is that body: both are set only on the raw branch, and body is
-// nil, raw false on the HTML-extraction and PDF-handler paths.
-func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix, contentType string, body []byte, raw bool, err error) {
+// fetched is what fetchURL got. content is either extracted Markdown or the
+// raw body, always valid UTF-8; prefix is the non-empty note prepended for
+// non-simplifiable content types, matching upstream. contentType is the
+// response's Content-Type header as sent ("" if absent). body is the response
+// body exactly as read, undecoded, and raw says the content is that body: both
+// are set only on the raw branch, and body is nil, raw false on the
+// HTML-extraction and PDF-handler paths.
+type fetched struct {
+	content, prefix, contentType string
+	body                         []byte
+	raw                          bool
+}
+
+// fetchURL fetches the URL with already-resolved opts.
+func fetchURL(ctx context.Context, rawURL string, opts Options) (fetched, error) {
 	client := &http.Client{
 		Timeout:       fetchTimeout,
 		Transport:     sharedTransport(),
@@ -282,16 +290,16 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", "", "", nil, false, fetchErr(rawURL, err)
+		return fetched{}, fetchErr(rawURL, err)
 	}
 	req.Header.Set("User-Agent", opts.UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", "", nil, false, fetchErr(rawURL, err)
+		return fetched{}, fetchErr(rawURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return "", "", "", nil, false, fmt.Errorf("Failed to fetch %s - status code %d", rawURL, resp.StatusCode) //nolint:staticcheck // ST1005: upstream contract
+		return fetched{}, fmt.Errorf("Failed to fetch %s - status code %d", rawURL, resp.StatusCode) //nolint:staticcheck // ST1005: upstream contract
 	}
 
 	// A PDF is recognised by its magic bytes alone, never by the Content-Type
@@ -310,13 +318,13 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 		limit = opts.MaxPDFBytes
 	}
 	if limit > 0 && resp.ContentLength > limit {
-		return "", "", "", nil, false, fetchErr(rawURL, errBodyTooLarge(limit))
+		return fetched{}, fetchErr(rawURL, errBodyTooLarge(limit))
 	}
 	bodyBytes, err := readBody(src, limit)
 	if err != nil {
-		return "", "", "", nil, false, fetchErr(rawURL, err)
+		return fetched{}, fetchErr(rawURL, err)
 	}
-	contentType = resp.Header.Get("content-type")
+	contentType := resp.Header.Get("content-type")
 
 	// PDF handling runs on the raw bytes, before charset decoding (which would
 	// corrupt binary content). Raw takes precedence, matching the option's doc.
@@ -326,14 +334,14 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 			pdfErr = errors.New("no extractable text")
 		}
 		if pdfErr != nil {
-			return "", "", "", nil, false, fmt.Errorf("Failed to extract PDF %s: %w", rawURL, pdfErr) //nolint:staticcheck // ST1005: matches the upstream-style messages
+			return fetched{}, fmt.Errorf("Failed to extract PDF %s: %w", rawURL, pdfErr) //nolint:staticcheck // ST1005: matches the upstream-style messages
 		}
-		return strings.ToValidUTF8(strings.TrimSpace(text), "�"), "", contentType, nil, false, nil
+		return fetched{content: strings.ToValidUTF8(strings.TrimSpace(text), "�"), contentType: contentType}, nil
 	}
 
 	pageRaw, err := decodeBody(bodyBytes, contentType)
 	if err != nil {
-		return "", "", "", nil, false, fetchErr(rawURL, err)
+		return fetched{}, fetchErr(rawURL, err)
 	}
 
 	// Upstream: '"<html" in page_raw[:100]' — a character slice, not bytes.
@@ -344,9 +352,15 @@ func fetchURL(ctx context.Context, rawURL string, opts Options) (content, prefix
 	if isPageHTML && !opts.Raw {
 		// Links resolve against the final URL (after redirects); the wrapper
 		// keeps the requested URL, as upstream does.
-		return extractContentFromHTML(pageRaw, resp.Request.URL, opts), "", contentType, nil, false, nil
+		return fetched{content: extractContentFromHTML(pageRaw, resp.Request.URL, opts), contentType: contentType}, nil
 	}
-	return pageRaw, fmt.Sprintf("Content type %s cannot be simplified to markdown, but here is the raw content:\n", contentType), contentType, bodyBytes, true, nil
+	return fetched{
+		content:     pageRaw,
+		prefix:      fmt.Sprintf("Content type %s cannot be simplified to markdown, but here is the raw content:\n", contentType),
+		contentType: contentType,
+		body:        bodyBytes,
+		raw:         true,
+	}, nil
 }
 
 // checkRedirect follows up to maxRedirects hops, matching httpx's default
@@ -456,50 +470,48 @@ func sliceRunes(s string, start, n int) (sub string, got, total int) {
 // failure it returns the same error sentinel upstream returns. base (may be
 // nil) is the final page URL, used to absolutize links.
 func extractContentFromHTML(page string, base *url.URL, opts Options) string {
-	var (
-		article readability.Article
-		err     error
-	)
 	// Blank selectors must not leave the default path.
 	opts = opts.cleanSelectors()
-	// Escape-hatch pre-pass. ExcludeSelectors composes with every mode (including
-	// the default Readability path); Selector / FullPage skip Readability. When
-	// none are set this block is skipped entirely and the output is byte-identical
-	// to upstream.
-	if len(opts.ExcludeSelectors) > 0 || opts.Selector != "" || opts.FullPage {
-		cs, bad := compileSelectors(opts)
-		if bad != "" {
+	// Escape hatch. ExcludeSelectors composes with every mode (including the
+	// default Readability path); Selector / FullPage skip Readability. When none
+	// are set no goquery document is built and the output is byte-identical to
+	// upstream.
+	optIn := len(opts.ExcludeSelectors) > 0 || opts.Selector != "" || opts.FullPage
+	var cs compiledSelectors
+	if optIn {
+		var bad string
+		if cs, bad = compileSelectors(opts); bad != "" {
 			return bad
 		}
-		skipReadability := cs.sel != nil || opts.FullPage
-		// Readability's Parse normalizes the text (NFC, soft hyphens removed)
-		// before parsing; every opt-in mode does the same, so a page reads the
-		// same whichever mode extracts it.
-		var src io.Reader = strings.NewReader(page)
-		if !isNormalText(page) {
-			src = readability.NormalizeText(src)
-		}
-		doc, perr := goquery.NewDocumentFromReader(src)
-		if perr != nil {
-			return errSimplify
-		}
+	}
+	// Readability's Parse normalizes the text (NFC, soft hyphens removed)
+	// before parsing; every mode does the same here, so a page reads the same
+	// whichever mode extracts it. A page already normal skips the transform:
+	// on it the transform is the identity.
+	var src io.Reader = strings.NewReader(page)
+	if !isNormalText(page) {
+		src = readability.NormalizeText(src)
+	}
+	root, perr := html.Parse(src)
+	if perr != nil {
+		return errSimplify
+	}
+	if optIn {
+		doc := goquery.NewDocumentFromNode(root)
 		for _, m := range cs.exclude {
 			doc.FindMatcher(m).Remove()
 		}
-		if skipReadability {
+		if cs.sel != nil || opts.FullPage {
 			// Readability absolutizes links and drops javascript: links
 			// itself; do the same here so both paths agree (the latter in
 			// selectorMarkdown, after matching).
 			absolutizeLinks(doc, base)
 			return selectorMarkdown(doc, cs.sel)
 		}
-		// ExcludeSelectors only: hand the pruned tree straight to Readability.
-		// ParseAndMutate needs no copy: the tree is not used again.
-		parser := readability.NewParser()
-		article, err = parser.ParseAndMutate(doc.Nodes[0], base)
-	} else {
-		article, err = readability.FromReader(strings.NewReader(page), base)
 	}
+	// ParseAndMutate needs no copy: the tree is not used again.
+	parser := readability.NewParser()
+	article, err := parser.ParseAndMutate(root, base)
 	if err != nil || article.Node == nil {
 		return errSimplify
 	}
