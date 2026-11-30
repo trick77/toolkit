@@ -121,15 +121,11 @@ func NewChannels(urls []string) (*Channels, error) {
 	c := &Channels{timeout: SendTimeout}
 	for i, u := range urls {
 		label := fmt.Sprintf("channel %d (%s)", i+1, Scheme(u))
-		service, err := locate(u)
+		service, query, err := locateQuery(u)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
 		ch := &channel{url: u, label: label, service: service.GetID()}
-		var query url.Values
-		if parsed, err := url.Parse(u); err == nil {
-			query = parsed.Query()
-		}
 		if skipsVerify(query) {
 			ch.shared = service
 		}

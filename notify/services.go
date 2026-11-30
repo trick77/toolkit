@@ -56,32 +56,41 @@ var discard = log.New(io.Discard, "", 0)
 // router.Locate does. Its errors never carry the URL's text, nor the
 // service's own: a parse error quotes the part it refused.
 func locate(raw string) (types.Service, error) {
+	service, _, err := locateQuery(raw)
+	return service, err
+}
+
+// locateQuery is locate, plus the URL's own query: taken before a custom URL
+// is converted or a service sees it.
+func locateQuery(raw string) (service types.Service, query url.Values, err error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, errInvalid
+		return nil, nil, errInvalid
 	}
 	// A trailing empty fragment parses as none, so a "#" that belongs to the
 	// value would silently vanish.
 	if _, frag, ok := strings.Cut(raw, "#"); ok && frag == "" {
-		return nil, errInvalid
+		return nil, nil, errInvalid
 	}
+	query = u.Query()
+	// url.Parse lowercases the scheme.
 	scheme, _, custom := strings.Cut(u.Scheme, "+")
-	newService, ok := services[strings.ToLower(scheme)]
+	newService, ok := services[scheme]
 	if !ok {
-		return nil, errUnsupported
+		return nil, nil, errUnsupported
 	}
-	service := newService()
+	service = newService()
 	if custom {
 		c, ok := service.(types.CustomURLService)
 		if !ok {
-			return nil, errInvalid
+			return nil, nil, errInvalid
 		}
 		if u, err = c.GetServiceURLFromCustom(u); err != nil || u == nil {
-			return nil, errInvalid
+			return nil, nil, errInvalid
 		}
 	}
 	if err := service.Initialize(u, discard); err != nil {
-		return nil, errInvalid
+		return nil, nil, errInvalid
 	}
-	return service, nil
+	return service, query, nil
 }
