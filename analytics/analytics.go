@@ -45,7 +45,7 @@ func Origin(raw string) (string, error) {
 	case u.Path != "" && u.Path != "/", u.RawQuery != "", u.Fragment != "", u.Opaque != "":
 		return "", errors.New("want the origin only (no path, query or fragment)")
 	}
-	host, ok := originHost(u.Host, u.Hostname())
+	host, ok := originHost(u.Hostname(), strings.HasPrefix(u.Host, "["))
 	if !ok {
 		return "", errors.New("want a DNS name or an IP literal as host")
 	}
@@ -59,10 +59,10 @@ func Origin(raw string) (string, error) {
 	return u.Scheme + "://" + host, nil
 }
 
-// originHost is name (u.Hostname of hostport) as a DNS name, an IPv4 address, or a bracketed IPv6 literal without
-// a zone; ok is false for anything else, a CSP wildcard in particular.
-func originHost(hostport, name string) (string, bool) {
-	if strings.HasPrefix(hostport, "[") {
+// originHost is name (a u.Hostname) as a DNS name, an IPv4 address, or, when bracketed (u.Host starts with "["),
+// an IPv6 literal without a zone; ok is false for anything else, a CSP wildcard in particular.
+func originHost(name string, bracketed bool) (string, bool) {
+	if bracketed {
 		a, err := netip.ParseAddr(name)
 		if err != nil || !a.Is6() || a.Zone() != "" {
 			return "", false
