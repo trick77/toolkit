@@ -448,9 +448,8 @@ func (e *Emitter) noteFailure(err error, what string, refusal int, pause time.Du
 
 // post sends one batch. It returns the status and the Retry-After the answer asked for, if any.
 func (e *Emitter) post(body []byte) (int, time.Duration, error) {
-	ctx, cancel := context.WithTimeout(e.hard, e.tun.sendTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.Endpoint, bytes.NewReader(body))
+	// e.client's Timeout bounds the send; e.hard cuts it at Shutdown's deadline.
+	req, err := http.NewRequestWithContext(e.hard, http.MethodPost, e.cfg.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, 0, err
 	}
