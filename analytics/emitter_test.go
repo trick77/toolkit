@@ -861,3 +861,23 @@ func (s *safeBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// wrappedTransport is an http.RoundTripper that is not an *http.Transport, as an app or instrumentation installs.
+type wrappedTransport struct{ next http.RoundTripper }
+
+func (w wrappedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return w.next.RoundTrip(r)
+}
+
+// A wrapped http.DefaultTransport must not make the emitter panic. Not parallel: it swaps a process global.
+func TestNewEmitterWithWrappedDefaultTransport(t *testing.T) {
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+	http.DefaultTransport = wrappedTransport{next: orig}
+
+	e := newEmitter(testCfg, slog.New(slog.DiscardHandler), defaults(), nil)
+	t.Cleanup(e.cancelHard)
+	if tr, ok := e.client.Transport.(*http.Transport); !ok || tr.Proxy == nil {
+		t.Fatalf("transport = %T, want an *http.Transport with the proxy from the environment", e.client.Transport)
+	}
+}

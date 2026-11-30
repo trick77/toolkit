@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/trick77/toolkit/internal/stdtransport"
 )
 
 // The feed's limits (Trakk's contract) and the emitter's own.
@@ -128,7 +130,7 @@ func newEmitter(cfg Config, log *slog.Logger, tun tuning, transport http.RoundTr
 		log = slog.Default()
 	}
 	if transport == nil {
-		transport = http.DefaultTransport.(*http.Transport).Clone()
+		transport = stdtransport.Clone()
 	}
 	hard, cancel := context.WithCancel(context.Background())
 	return &Emitter{
