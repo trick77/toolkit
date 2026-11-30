@@ -36,7 +36,6 @@ var (
 	rxVisibilityHidden     = regexp.MustCompile(`(?i)visibility\s*:\s*hidden`)
 	rxSentencePeriod       = regexp.MustCompile(`(?i)\.( |$)`)
 	rxShareElements        = regexp.MustCompile(`(?i)(\b|_)(share|sharedaddy)(\b|_)`)
-	rxFaviconSize          = regexp.MustCompile(`(?i)(\d+)x(\d+)`)
 	rxLazyImageSrcset      = regexp.MustCompile(`(?i)\.(jpg|jpeg|png|webp)\s+\d`)
 	rxLazyImageSrc         = regexp.MustCompile(`(?i)^\s*\S+\.(jpg|jpeg|png|webp)\S*\s*$`)
 	rxImgExtensions        = regexp.MustCompile(`(?i)\.(jpg|jpeg|png|webp)`)
@@ -96,15 +95,13 @@ type Parser struct {
 	// allowed to be included in the article content. If undefined, it will use default filter.
 	AllowedVideoRegex *regexp.Regexp
 
-	doc             *html.Node
-	documentURI     *nurl.URL
-	articleTitle    string
-	articleByline   string
-	articleDir      string
-	articleSiteName string
-	articleLang     string
-	attempts        []parseAttempt
-	flags           flags
+	doc           *html.Node
+	documentURI   *nurl.URL
+	articleTitle  string
+	articleByline string
+	articleLang   string
+	attempts      []parseAttempt
+	flags         flags
 }
 
 // NewParser returns new Parser which set up with default value.
@@ -1413,11 +1410,6 @@ func (ps *Parser) getJSONLD() map[string]string {
 			metadata["byline"] = strings.Join(authors, ", ")
 		}
 
-		// Description
-		if description, isString := parsed["description"].(string); isString {
-			metadata["excerpt"] = strings.TrimSpace(description)
-		}
-
 		// Publisher
 		if objPublisher, isObj := parsed["publisher"].(map[string]any); isObj {
 			if name, isString := objPublisher["name"].(string); isString {
@@ -1503,28 +1495,8 @@ func (ps *Parser) getArticleMetadata(jsonLd map[string]string) map[string]string
 		metadataByline = values["article:author"]
 	}
 
-	// get description
-	metadataExcerpt := strOr(
-		jsonLd["excerpt"],
-		values["dc:description"],
-		values["dcterm:description"],
-		values["og:description"],
-		values["weibo:article:description"],
-		values["weibo:webpage:description"],
-		values["description"],
-		values["twitter:description"])
-
 	// get site name
 	metadataSiteName := strOr(jsonLd["siteName"], values["og:site_name"])
-
-	// get image thumbnail
-	metadataImage := strOr(
-		values["og:image"],
-		values["image"],
-		values["twitter:image"])
-
-	// get favicon
-	metadataFavicon := ps.getArticleFavicon()
 
 	// get published date
 	metadataPublishedTime := strOr(
@@ -1537,31 +1509,18 @@ func (ps *Parser) getArticleMetadata(jsonLd map[string]string) map[string]string
 		values["parsely-pub-date"],
 	)
 
-	// get modified date
-	metadataModifiedTime := strOr(
-		jsonLd["dateModified"],
-		values["article:modified_time"],
-		values["dcterms.modified"],
-	)
-
 	// in many sites the meta value is escaped with HTML entities,
 	// so here we need to unescape it
 	metadataTitle = shtml.UnescapeString(metadataTitle)
 	metadataByline = shtml.UnescapeString(metadataByline)
-	metadataExcerpt = shtml.UnescapeString(metadataExcerpt)
 	metadataSiteName = shtml.UnescapeString(metadataSiteName)
 	metadataPublishedTime = shtml.UnescapeString(metadataPublishedTime)
-	metadataModifiedTime = shtml.UnescapeString(metadataModifiedTime)
 
 	return map[string]string{
 		"title":         metadataTitle,
 		"byline":        metadataByline,
-		"excerpt":       metadataExcerpt,
 		"siteName":      metadataSiteName,
-		"image":         metadataImage,
-		"favicon":       metadataFavicon,
 		"publishedTime": metadataPublishedTime,
-		"modifiedTime":  metadataModifiedTime,
 	}
 }
 
@@ -2446,49 +2405,6 @@ func (ps *Parser) isProbablyVisible(node *html.Node) bool {
 // written in JS which is a dynamic language, while this
 // package is written in Go, which is static.
 // =========================================================
-
-// getArticleFavicon attempts to get high quality favicon
-// that used in article. It will only pick favicon in PNG
-// format, so small favicon that uses ico file won't be picked.
-// Using algorithm by philippe_b.
-func (ps *Parser) getArticleFavicon() string {
-	favicon := ""
-	faviconSize := -1
-	linkElements := dom.GetElementsByTagName(ps.doc, "link")
-
-	ps.forEachNode(linkElements, func(link *html.Node, _ int) {
-		linkRel := strings.TrimSpace(dom.GetAttribute(link, "rel"))
-		linkType := strings.TrimSpace(dom.GetAttribute(link, "type"))
-		linkHref := strings.TrimSpace(dom.GetAttribute(link, "href"))
-		linkSizes := strings.TrimSpace(dom.GetAttribute(link, "sizes"))
-
-		if linkHref == "" || !strings.Contains(linkRel, "icon") {
-			return
-		}
-
-		if linkType != "image/png" && !strings.Contains(linkHref, ".png") {
-			return
-		}
-
-		size := 0
-		for _, sizesLocation := range []string{linkSizes, linkHref} {
-			sizeParts := rxFaviconSize.FindStringSubmatch(sizesLocation)
-			if len(sizeParts) != 3 || sizeParts[1] != sizeParts[2] {
-				continue
-			}
-
-			size, _ = strconv.Atoi(sizeParts[1])
-			break
-		}
-
-		if size > faviconSize {
-			faviconSize = size
-			favicon = linkHref
-		}
-	})
-
-	return toAbsoluteURI(favicon, ps.documentURI)
-}
 
 // removeComments removes all comment nodes in doc.
 func (ps *Parser) removeComments(doc *html.Node) {

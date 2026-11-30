@@ -43,8 +43,6 @@ func (ps *Parser) ParseAndMutate(doc *html.Node, pageURL *nurl.URL) (Article, er
 	// Reset parser data
 	ps.articleTitle = ""
 	ps.articleByline = ""
-	ps.articleDir = ""
-	ps.articleSiteName = ""
 	ps.documentURI = pageURL
 	ps.attempts = []parseAttempt{}
 	// These flags could get modified during subsequent passes in grabArticle

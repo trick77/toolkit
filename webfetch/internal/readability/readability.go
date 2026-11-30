@@ -19,6 +19,7 @@
 //   - The go-shiori/dom helpers live in ./dom.
 //   - Dropped: FromURL, FromDocument, ParseDocument, CheckDocument, the
 //     render package (RenderText, Excerpt), ImageURL, Favicon, ModifiedTime.
+//   - metadata: excerpt, image, favicon, modified time not computed.
 //
 // re2go/*.go are generated from re2go/*.re with
 // `re2go -W -F --input-encoding utf8 --utf8 --no-generation-date -i X.re -o X.go`
