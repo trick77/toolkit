@@ -129,6 +129,22 @@ type ToolCall struct {
 	Arguments string `json:"arguments"`
 }
 
+// callAcc is a tool call being assembled from its fragments. The argument
+// text is kept apart until the end: a whole file as an argument arrives in
+// thousands of fragments, and string concatenation per fragment was quadratic
+// (1 MiB in 5-byte pieces: 3.3 s and 110 GB allocated).
+type callAcc struct {
+	call ToolCall
+	args strings.Builder
+}
+
+// done is the assembled call.
+func (a *callAcc) done() ToolCall {
+	c := a.call
+	c.Arguments = a.args.String()
+	return c
+}
+
 // streamChunk is one `data:` event.
 type streamChunk struct {
 	Choices []struct {
@@ -254,7 +270,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	var (
 		content   strings.Builder
 		reasoning strings.Builder
-		tools     = map[int]*ToolCall{}
+		tools     = map[int]*callAcc{}
 		order     []int
 	)
 	idle := bounds.idle
@@ -370,7 +386,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 				emit(streamEvent{kind: evToolCall, toolCall: tc})
 				acc, seen := tools[tc.Index]
 				if !seen {
-					acc = &ToolCall{}
+					acc = &callAcc{}
 					tools[tc.Index] = acc
 					order = append(order, tc.Index)
 				}
@@ -378,15 +394,15 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 				// rest carry argument text. Assigning unconditionally would
 				// blank them on every later fragment.
 				if tc.ID != "" {
-					acc.ID = tc.ID
+					acc.call.ID = tc.ID
 				}
 				if tc.Type != "" {
-					acc.Type = tc.Type
+					acc.call.Type = tc.Type
 				}
 				if tc.Function.Name != "" {
-					acc.Name = tc.Function.Name
+					acc.call.Name = tc.Function.Name
 				}
-				acc.Arguments += tc.argumentsDelta()
+				acc.args.WriteString(tc.argumentsDelta())
 			}
 			if ch.FinishReason != "" {
 				res.FinishReason = ch.FinishReason
@@ -411,7 +427,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	res.Content = content.String()
 	res.Reasoning = reasoning.String()
 	for _, i := range order {
-		res.ToolCalls = append(res.ToolCalls, *tools[i])
+		res.ToolCalls = append(res.ToolCalls, tools[i].done())
 	}
 
 	// How the stream ended, decided before the recovery tail rather than
