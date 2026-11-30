@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/trick77/toolkit/internal/stdtransport"
 )
 
 // Bounds.
@@ -196,7 +198,7 @@ func New(cfg Config) *Client {
 		// proxy support, dial timeouts and connection pooling keep their tuned
 		// values instead of being silently dropped. Built after the defaults
 		// resolve, so the backstop matches the bound actually configured.
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr := stdtransport.Clone()
 		// Deliberately LONGER than every header-phase bound the guard arms.
 		//
 		// Transport.ResponseHeaderTimeout is a backstop for the case the guard
@@ -212,7 +214,15 @@ func New(cfg Config) *Client {
 		// classification the split bounds exist to provide. The headroom makes
 		// the guard reliably first.
 		tr.ResponseHeaderTimeout = cfg.CallTimeout + headerBackstopHeadroom
-		hc = &http.Client{Transport: tr}
+		// Redirects are never followed: net/http forwards a custom key header
+		// (x-api-key) and every Config.Headers entry to wherever Location
+		// points. The 3xx goes to the non-2xx path as an APIError instead.
+		hc = &http.Client{
+			Transport: tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	headers := make(map[string]string, len(cfg.Headers))
 	for k, v := range cfg.Headers {

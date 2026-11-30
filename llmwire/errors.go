@@ -43,7 +43,9 @@ var (
 	// ErrAuth is a 401/403.
 	ErrAuth = errors.New("authentication failed")
 	// ErrBadRequest is a 4xx that is neither of the above: a rejected
-	// parameter, an unknown model, a context overflow.
+	// parameter, an unknown model, a context overflow. Also a 3xx: the
+	// default client refuses redirects, and one means the configured base
+	// URL is wrong, which no retry fixes.
 	ErrBadRequest = errors.New("bad request")
 	// ErrUpstream is a 5xx, or a transport failure with no status at all.
 	ErrUpstream = errors.New("upstream failure")
@@ -161,7 +163,7 @@ func classify(status int) error {
 		return ErrRateLimited
 	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		return ErrAuth
-	case status >= 400 && status < 500:
+	case status >= 300 && status < 500:
 		return ErrBadRequest
 	default:
 		return ErrUpstream
@@ -222,6 +224,12 @@ type redactor func(string) string
 // as a success.
 func parseAPIErrorWith(redact redactor, status int, body []byte) *APIError {
 	e := &APIError{StatusCode: status, Class: classify(status)}
+	if status >= 300 && status < 400 {
+		// The body of a redirect is a page naming its Location, and a URL
+		// never goes into an error: it can carry a key. Neither is read.
+		e.Message = "redirect refused, the base URL may have moved"
+		return e
+	}
 	body = unframeSSE(body)
 
 	// Every field kept from the body goes through cleanText. Bounded because

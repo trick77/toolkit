@@ -556,7 +556,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		gotDeltas = map[int]bool{}
 		// partial is the calls as the deltas built them, returned only when
 		// the stream ends without its completed event.
-		partial   []ToolCall
+		partial   []*callAcc
 		completed bool
 		frameErr  error
 	)
@@ -609,7 +609,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			}
 			ord := len(calls)
 			calls[ev.OutputIndex] = ord
-			partial = append(partial, ToolCall{ID: ev.Item.CallID, Type: "function", Name: ev.Item.Name})
+			partial = append(partial, &callAcc{call: ToolCall{ID: ev.Item.CallID, Type: "function", Name: ev.Item.Name}})
 			var tc toolCallDelta
 			tc.Index, tc.ID, tc.Type, tc.Function.Name = ord, ev.Item.CallID, "function", ev.Item.Name
 			emit(streamEvent{kind: evToolCall, toolCall: tc})
@@ -619,7 +619,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 				continue
 			}
 			gotDeltas[ev.OutputIndex] = true
-			partial[ord].Arguments += ev.Delta
+			partial[ord].args.WriteString(ev.Delta)
 			emit(streamEvent{kind: evToolCall, toolCall: argsDelta(ord, ev.Delta)})
 		case "response.function_call_arguments.done":
 			// The whole arguments in one piece, for a stream that sent no
@@ -629,7 +629,8 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 				continue
 			}
 			if args := argumentsText(ev.Arguments); args != "" {
-				partial[ord].Arguments = args
+				partial[ord].args.Reset()
+				partial[ord].args.WriteString(args)
 				emit(streamEvent{kind: evToolCall, toolCall: argsDelta(ord, args)})
 			}
 		case "response.completed", "response.incomplete":
@@ -664,7 +665,11 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 	if !completed {
 		// What arrived before the failure, as readStream returns it: the
 		// paid-for partial rides beside the error.
-		res.Content, res.Reasoning, res.ToolCalls = content.String(), reasoning.String(), partial
+		var assembled []ToolCall
+		for _, acc := range partial {
+			assembled = append(assembled, acc.done())
+		}
+		res.Content, res.Reasoning, res.ToolCalls = content.String(), reasoning.String(), assembled
 	}
 	switch {
 	case frameErr != nil:
