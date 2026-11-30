@@ -229,6 +229,7 @@ func New(s Server) http.Handler {
 	}
 	for _, t := range s.Tools {
 		h.maxBody = max(h.maxBody, t.MaxArgBytes+argEnvelopeBytes)
+		h.tools[t.Name] = t
 	}
 	if h.ttlMs <= 0 {
 		h.ttlMs = defaultToolsTTL.Milliseconds()
@@ -238,9 +239,6 @@ func New(s Server) http.Handler {
 	}
 	if h.maxText <= 0 {
 		h.maxText = defaultMaxTextBytes
-	}
-	for _, t := range s.Tools {
-		h.tools[t.Name] = t
 	}
 	var inner http.Handler = http.HandlerFunc(h.serve)
 	if s.Auth != nil {

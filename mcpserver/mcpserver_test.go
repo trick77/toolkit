@@ -722,3 +722,28 @@ func TestSourceProductInStructuredContent(t *testing.T) {
 		}
 	}
 }
+
+func TestUnencodableResultIsRPCError(t *testing.T) {
+	h := New(Server{Name: "t", Version: "v1", Tools: []Tool{{
+		Name: "shop", ReadOnly: true,
+		Run: func(context.Context, json.RawMessage) Result {
+			return Result{Text: "secret output", Sources: []Source{
+				{URL: "https://shop.example/a", Title: "A", Product: &Product{Rating: math.NaN()}},
+			}}
+		},
+	}}})
+	code, r, raw := call(t, h, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"shop","arguments":{}}}`, nil)
+	var msg struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil || msg.JSONRPC != "2.0" || string(msg.ID) != "7" {
+		t.Fatalf("not a JSON-RPC message (status %d): %q", code, raw)
+	}
+	if code != http.StatusOK || r.Error == nil || r.Error.Code != -32603 {
+		t.Fatalf("status %d, want an internal error: %s", code, raw)
+	}
+	if strings.Contains(raw, "secret output") || !strings.HasSuffix(raw, "\n") {
+		t.Errorf("reply leaks the tool output or lacks the trailing newline: %q", raw)
+	}
+}

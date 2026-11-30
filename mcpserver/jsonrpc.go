@@ -11,6 +11,7 @@ const (
 	codeInvalidRequest     = -32600
 	codeMethodNotFound     = -32601
 	codeInvalidParams      = -32602
+	codeInternalError      = -32603
 	codeHeaderMismatch     = -32020
 	codeUnsupportedVersion = -32022
 )
@@ -54,7 +55,14 @@ func writeRPCError(w http.ResponseWriter, status int, id json.RawMessage, code i
 }
 
 func writeMessage(w http.ResponseWriter, status int, msg response) {
+	// Marshal before the header goes out: a reply that cannot be encoded (a NaN float, say) becomes an internal
+	// error rather than an empty 200. The error carries no part of the reply.
+	body, err := json.Marshal(msg)
+	if err != nil {
+		body, _ = json.Marshal(response{JSONRPC: "2.0", ID: msg.ID,
+			Error: &rpcError{Code: codeInternalError, Message: "the reply could not be encoded"}})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(msg)
+	_, _ = w.Write(append(body, '\n'))
 }
