@@ -1,7 +1,6 @@
 package llmwire
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -694,11 +693,7 @@ type streamBlock struct {
 func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink func(streamEvent), redact redactor, now func() time.Time, start time.Time) (res StreamResult, err error) {
 	defer func() { res.Timing.Total = now().Sub(start) }()
 	idle := bounds.idle
-	emit := func(ev streamEvent) {
-		if sink != nil {
-			sink(ev)
-		}
-	}
+	emit := emitter(sink)
 	var (
 		blocks = map[int]*streamBlock{}
 		calls  int
@@ -711,16 +706,13 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		frameErr   error
 	)
 
-	sc := bufio.NewScanner(body)
-	sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
+	lines := newSSELines(body, &res)
 	meter := newFrameMeter(now, start)
-	for sc.Scan() {
-		res.Bytes += int64(len(sc.Bytes()))
-		line := strings.TrimRight(sc.Text(), "\r")
-		if !strings.HasPrefix(line, dataPrefix) {
-			continue
+	for {
+		payload, ok := lines.next()
+		if !ok {
+			break
 		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, dataPrefix))
 		var ev messagesEvent
 		parsed := json.Unmarshal([]byte(payload), &ev) == nil
 		if parsed && ev.Type == "ping" {
@@ -751,10 +743,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			if sb.blk.Type != "tool_use" {
 				continue
 			}
-			if bounds.toolIdle > 0 && idle != bounds.toolIdle {
-				idle = bounds.toolIdle
-				guard.arm(idle, stallIdle)
-			}
+			widenForTools(&idle, bounds, guard)
 			sb.ord = calls
 			calls++
 			var tc toolCallDelta
@@ -841,10 +830,9 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		}
 		emit(streamEvent{kind: evFinish, finishReason: res.FinishReason})
 		return res, nil
-	case sc.Err() != nil:
-		return res, scanEndErr(sc.Err())
+	case lines.err() != nil:
+		return res, lines.err()
 	default:
-		return res, fmt.Errorf("llmwire: %w: stream ended after %d events (%d chars) without message_stop",
-			ErrMalformedResponse, res.Events, res.Chars)
+		return res, endedWithout(&res, "message_stop")
 	}
 }

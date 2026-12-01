@@ -277,17 +277,8 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	idle := bounds.idle
 	// toolUnderway widens the idle bound once, the moment a tool call is known
 	// to be in progress.
-	toolUnderway := func() {
-		if bounds.toolIdle > 0 && idle != bounds.toolIdle {
-			idle = bounds.toolIdle
-			guard.arm(idle, stallIdle)
-		}
-	}
-	emit := func(ev streamEvent) {
-		if sink != nil {
-			sink(ev)
-		}
-	}
+	toolUnderway := func() { widenForTools(&idle, bounds, guard) }
+	emit := emitter(sink)
 
 	// Gates exist only when the profile asks for recovery; a nil gate passes
 	// text straight through.
@@ -341,23 +332,20 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	// returned beside it, since Collect promises the paid-for partial.
 	var frameErr error
 
-	sc := bufio.NewScanner(body)
-	sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
-
+	// Non-data lines never reach the loop: deliberately no guard.arm for
+	// them. See the doc comment.
+	lines := newSSELines(body, &res)
 	meter := newFrameMeter(now, start)
-	for sc.Scan() {
-		res.Bytes += int64(len(sc.Bytes()))
-		line := strings.TrimRight(sc.Text(), "\r")
-		if !strings.HasPrefix(line, dataPrefix) {
-			// Deliberately no guard.arm here. See the doc comment.
-			continue
+	for {
+		payload, ok := lines.next()
+		if !ok {
+			break
 		}
 		// Measured before re-arming, so the recorded gap is the real silence
 		// the guard had to tolerate.
 		meter.frame(&res)
 		guard.arm(idle, stallIdle)
 
-		payload := strings.TrimSpace(strings.TrimPrefix(line, dataPrefix))
 		if payload == doneMarker {
 			res.Done = true
 			break
@@ -446,11 +434,10 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	switch {
 	case frameErr != nil:
 		endErr = frameErr
-	case sc.Err() != nil:
-		endErr = scanEndErr(sc.Err())
+	case lines.err() != nil:
+		endErr = lines.err()
 	case !res.Done && res.FinishReason == "":
-		endErr = fmt.Errorf("llmwire: %w: stream ended after %d events (%d chars) without finish_reason or %s",
-			ErrMalformedResponse, res.Events, res.Chars, doneMarker)
+		endErr = endedWithout(&res, "finish_reason or "+doneMarker)
 	}
 	if !recovery {
 		return res, nil, endErr
@@ -489,7 +476,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	return res, rec.warnings(), endErr
 }
 
-// scanEndErr classifies a body read that failed, for both stream readers.
+// scanEndErr classifies a body read that failed, for all three stream readers.
 func scanEndErr(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		// The read was stopped from this side: the caller, a guard or the
@@ -503,8 +490,71 @@ func scanEndErr(err error) error {
 	return fmt.Errorf("llmwire: %w: reading stream: %w", ErrMalformedResponse, err)
 }
 
-// frameMeter records the silences between `data:` frames, shared by both
-// stream readers so the two protocols report Timing and gaps alike.
+// sseLines scans an SSE body for the stream readers: every line counts toward
+// Bytes, only `data:` payloads come out. It touches neither the frameMeter nor
+// the guard; each reader decides which payload is a frame (Messages drops ping
+// before both).
+type sseLines struct {
+	sc  *bufio.Scanner
+	res *StreamResult
+}
+
+func newSSELines(body io.Reader, res *StreamResult) *sseLines {
+	sc := bufio.NewScanner(body)
+	sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
+	return &sseLines{sc: sc, res: res}
+}
+
+// next returns the next `data:` payload, trimmed. ok is false at the end of
+// the body or on a read failure; err tells which.
+func (s *sseLines) next() (payload string, ok bool) {
+	for s.sc.Scan() {
+		s.res.Bytes += int64(len(s.sc.Bytes()))
+		line := strings.TrimRight(s.sc.Text(), "\r")
+		if !strings.HasPrefix(line, dataPrefix) {
+			// Blank separators and comments: no frame, no re-arm.
+			continue
+		}
+		return strings.TrimSpace(strings.TrimPrefix(line, dataPrefix)), true
+	}
+	return "", false
+}
+
+// err is the classified read failure, nil after a clean end of body.
+func (s *sseLines) err() error {
+	if err := s.sc.Err(); err != nil {
+		return scanEndErr(err)
+	}
+	return nil
+}
+
+// emitter wraps an optional sink.
+func emitter(sink func(streamEvent)) func(streamEvent) {
+	return func(ev streamEvent) {
+		if sink != nil {
+			sink(ev)
+		}
+	}
+}
+
+// widenForTools switches the idle bound to bounds.toolIdle once, the moment a
+// tool call is known to be in progress, and re-arms the guard with it at once.
+func widenForTools(idle *time.Duration, bounds streamBounds, guard *stallGuard) {
+	if bounds.toolIdle > 0 && *idle != bounds.toolIdle {
+		*idle = bounds.toolIdle
+		guard.arm(*idle, stallIdle)
+	}
+}
+
+// endedWithout is the error for a body that ended cleanly before the event
+// that asserts completion; what names that event.
+func endedWithout(res *StreamResult, what string) error {
+	return fmt.Errorf("llmwire: %w: stream ended after %d events (%d chars) without %s",
+		ErrMalformedResponse, res.Events, res.Chars, what)
+}
+
+// frameMeter records the silences between `data:` frames, shared by all three
+// stream readers so the three protocols report Timing and gaps alike.
 //
 // Two clocks for the same silences: lastData starts with the body, so
 // MaxCommentGap measures the stream itself; lastFrame starts with the request,
