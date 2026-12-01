@@ -1,7 +1,6 @@
 package llmwire
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -546,11 +545,7 @@ type responsesEvent struct {
 func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink func(streamEvent), redact redactor, now func() time.Time, start time.Time) (res StreamResult, err error) {
 	defer func() { res.Timing.Total = now().Sub(start) }()
 	idle := bounds.idle
-	emit := func(ev streamEvent) {
-		if sink != nil {
-			sink(ev)
-		}
-	}
+	emit := emitter(sink)
 	var (
 		content, reasoning strings.Builder
 		// calls maps output_index to the call's ordinal among function
@@ -564,19 +559,16 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		frameErr  error
 	)
 
-	sc := bufio.NewScanner(body)
-	sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
+	lines := newSSELines(body, &res)
 	meter := newFrameMeter(now, start)
-	for sc.Scan() {
-		res.Bytes += int64(len(sc.Bytes()))
-		line := strings.TrimRight(sc.Text(), "\r")
-		if !strings.HasPrefix(line, dataPrefix) {
-			continue
+	for {
+		payload, ok := lines.next()
+		if !ok {
+			break
 		}
 		meter.frame(&res)
 		guard.arm(idle, stallIdle)
 
-		payload := strings.TrimSpace(strings.TrimPrefix(line, dataPrefix))
 		if payload == doneMarker {
 			// Not part of the protocol; the gateway's. Completion was
 			// already asserted or it was not.
@@ -606,10 +598,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			}
 			// The name and id only. A faked stream puts the complete
 			// arguments here too, and the deltas then repeat them.
-			if bounds.toolIdle > 0 && idle != bounds.toolIdle {
-				idle = bounds.toolIdle
-				guard.arm(idle, stallIdle)
-			}
+			widenForTools(&idle, bounds, guard)
 			ord := len(calls)
 			calls[ev.OutputIndex] = ord
 			partial = append(partial, &callAcc{call: ToolCall{ID: ev.Item.CallID, Type: "function", Name: ev.Item.Name}})
@@ -679,11 +668,10 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		return res, frameErr
 	case completed:
 		return res, nil
-	case sc.Err() != nil:
-		return res, scanEndErr(sc.Err())
+	case lines.err() != nil:
+		return res, lines.err()
 	default:
-		return res, fmt.Errorf("llmwire: %w: stream ended after %d events (%d chars) without response.completed",
-			ErrMalformedResponse, res.Events, res.Chars)
+		return res, endedWithout(&res, "response.completed")
 	}
 }
 
