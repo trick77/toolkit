@@ -57,7 +57,8 @@ var (
 	ErrBadRequest = errors.New("apple music: bad request")
 	// ErrRateLimited is a 429 (a *RateLimitedError). Apple's window lasted
 	// ~3.5 h on 2026-11-04: retrying into it only prolongs it, so a client
-	// waits at most once (Client.RateLimitWait).
+	// waits at most once, and only when Apple's Retry-After fits
+	// Client.RateLimitWait.
 	ErrRateLimited = errors.New("apple music: rate limited (429)")
 )
 
@@ -88,7 +89,8 @@ type Client struct {
 	// Tries bounds the attempts per request on a network error, a body cut
 	// off mid-transfer (Apple does that) or a 200 that does not decode, with
 	// 1 s, 2 s, 4 s … between them; 0 is 1. A batch job (reworm's import)
-	// takes 4.
+	// takes 4. The developer token's refetch and the 429 wait do not count
+	// against it: a call sends up to Tries + 2 requests, plus the token probe.
 	Tries int
 	// Retryable, when set, says whether a network error is worth another
 	// try; nil retries all. reworm's offline cache answers a miss with an
@@ -97,9 +99,9 @@ type Client struct {
 	// Evict, when set, drops a cached answer the client could not decode,
 	// before the retry, so a caching transport cannot replay it.
 	Evict func(method, url string) error
-	// RateLimitWait is the most a 429 makes a call wait (Retry-After, 2 s
-	// without one) before its one retry; 0 does not wait and returns a
-	// *RateLimitedError at once.
+	// RateLimitWait is the longest Retry-After a call waits out before its
+	// one retry (2 s when Apple sends none); a 429 asking longer returns a
+	// *RateLimitedError at once, without waiting. 0 never waits.
 	RateLimitWait time.Duration
 	// Sleep waits between tries; tests replace it.
 	Sleep func(context.Context, time.Duration) error
@@ -412,14 +414,16 @@ func sep(path string) string {
 // decides: it passes, so the user token is refused (ErrUserTokenExpired) and
 // the developer token stays; it fails, so the developer token is refetched
 // once and the call retried. Refused again (or without a user token), it is
-// ErrDevTokenRefused. A 429 waits once when RateLimitWait allows, else (or
-// again) it is a *RateLimitedError. A network error, a cut-off body or a 200
-// that does not decode is tried Tries times in all; the undecodable 200 is
-// evicted first.
+// ErrDevTokenRefused. A 429 waits once when its Retry-After fits
+// RateLimitWait, else (or again) it is a *RateLimitedError. A network error,
+// a cut-off body or a 200 that does not decode is tried Tries times in all;
+// the undecodable 200 is evicted first. The refetch and the 429 wait do not
+// count against Tries.
 func (c *Client) get(ctx context.Context, userToken, path string, out any) error {
 	refetched, waited := false, false
 	tries := max(c.Tries, 1)
-	for attempt := 1; ; attempt++ {
+	failures := 0
+	for {
 		dev, err := c.Dev.Token(ctx)
 		if err != nil {
 			return err
@@ -429,9 +433,10 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 		case err != nil && ctx.Err() != nil:
 			return ctx.Err()
 		case err != nil:
-			if attempt >= tries || (c.Retryable != nil && !c.Retryable(err)) {
-				if attempt > 1 {
-					return fmt.Errorf("%w after %d tries", err, attempt)
+			failures++
+			if failures >= tries || (c.Retryable != nil && !c.Retryable(err)) {
+				if failures > 1 {
+					return fmt.Errorf("%w after %d failed tries", err, failures)
 				}
 				return err
 			}
@@ -445,7 +450,8 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 					return fmt.Errorf("apple music: evict %s: %w", redact(path), err)
 				}
 			}
-			if attempt >= tries {
+			failures++
+			if failures >= tries {
 				return fmt.Errorf("apple music: decode %s: %w", redact(path), err)
 			}
 		case status == http.StatusNotFound:
@@ -468,8 +474,10 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 			refetched = true
 			continue
 		case status == http.StatusTooManyRequests:
-			ra := retryAfter(header.Get("Retry-After"))
-			if waited || c.RateLimitWait <= 0 {
+			ra := retryAfter(header.Get("Retry-After"), time.Now())
+			// A Retry-After past RateLimitWait means the window outlasts the
+			// wait: a retry would only land in it again.
+			if waited || c.RateLimitWait <= 0 || ra > c.RateLimitWait {
 				return &RateLimitedError{Path: redact(path), RetryAfter: ra}
 			}
 			waited = true
@@ -485,7 +493,7 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 		default:
 			return fmt.Errorf("apple music: %s returned %d: %s", redact(path), status, apiError(body))
 		}
-		if err := c.sleep(ctx, time.Second<<(attempt-1)); err != nil {
+		if err := c.sleep(ctx, time.Second<<(failures-1)); err != nil {
 			return err
 		}
 	}
@@ -564,10 +572,16 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// retryAfter reads a Retry-After of seconds; 0 when there is none.
-func retryAfter(h string) time.Duration {
-	if s, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && s > 0 {
-		return time.Duration(s) * time.Second
+// retryAfter reads a Retry-After of seconds or an HTTP date (the time left
+// until it, from now); 0 when there is none, it is unreadable or the date has
+// passed.
+func retryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if s, err := strconv.Atoi(h); err == nil {
+		return time.Duration(max(s, 0)) * time.Second
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		return max(t.Sub(now), 0)
 	}
 	return 0
 }

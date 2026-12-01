@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -356,28 +358,103 @@ func TestGet_refusedDevToken(t *testing.T) {
 	}
 }
 
+// A 429 is waited out once when its Retry-After fits RateLimitWait (2 s
+// without one); a longer one fails at once: the window outlasts the wait.
 func TestGet_429WaitsOnceThenFails(t *testing.T) {
-	var waited []time.Duration
-	c, _, reqs := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "30")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = fmt.Fprint(w, `{"errors":[{"title":"Too Many Requests"}]}`)
+	for _, tc := range []struct {
+		name, header string
+		wantRA       time.Duration
+		wantWaits    []time.Duration
+		wantReqs     int
+	}{
+		{"longer than the wait", "30", 30 * time.Second, nil, 1},
+		{"within the wait", "3", 3 * time.Second, []time.Duration{3 * time.Second}, 2},
+		{"no Retry-After", "", 0, []time.Duration{defaultRateLimitWait}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var waited []time.Duration
+			c, _, reqs := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = fmt.Fprint(w, `{"errors":[{"title":"Too Many Requests"}]}`)
+			})
+			c.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
+			_, err := c.Storefront(context.Background(), "u")
+			var rl *RateLimitedError
+			if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || rl.RetryAfter != tc.wantRA {
+				t.Fatalf("err = %v", err)
+			}
+			if !slices.Equal(waited, tc.wantWaits) || len(*reqs) != tc.wantReqs {
+				t.Errorf("waited %v, %d requests", waited, len(*reqs))
+			}
+		})
+	}
+}
+
+// Retry-After may be an HTTP date: one 3 h ahead outlasts loom's wait and
+// fails at once; one already past counts as absent.
+func TestGet_429RetryAfterDate(t *testing.T) {
+	ahead := time.Now().Add(3 * time.Hour).UTC().Format(http.TimeFormat)
+	past := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+	for _, tc := range []struct {
+		name, header string
+		wantWaits    []time.Duration
+		wantReqs     int
+	}{
+		{"3 h ahead", ahead, nil, 1},
+		{"past", past, []time.Duration{defaultRateLimitWait}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var waited []time.Duration
+			c, _, reqs := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+			c.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
+			_, err := c.Storefront(context.Background(), "u")
+			var rl *RateLimitedError
+			if !errors.As(err, &rl) {
+				t.Fatalf("err = %v", err)
+			}
+			if !slices.Equal(waited, tc.wantWaits) || len(*reqs) != tc.wantReqs {
+				t.Errorf("waited %v, %d requests", waited, len(*reqs))
+			}
+			if tc.wantWaits == nil && (rl.RetryAfter < 3*time.Hour-time.Minute || rl.RetryAfter > 3*time.Hour) {
+				t.Errorf("RetryAfter = %v, want about 3 h", rl.RetryAfter)
+			}
+			if tc.wantWaits != nil && rl.RetryAfter != 0 {
+				t.Errorf("RetryAfter = %v, want 0 for a past date", rl.RetryAfter)
+			}
+		})
+	}
+}
+
+// The developer token's refetch does not use up a try: with Tries 4, a 401
+// and three cut bodies still end in the answer, backing off 1 s, 2 s, 4 s.
+func TestGet_refetchDoesNotCountAgainstTries(t *testing.T) {
+	var cuts atomic.Int32
+	c, dev, _ := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer dev-1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if cuts.Add(1) <= 3 {
+			_, _ = fmt.Fprint(w, `{"results":`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"results":{}}`)
 	})
+	c.Tries = 4
+	var waited []time.Duration
 	c.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
-	_, err := c.Storefront(context.Background(), "u")
-	var rl *RateLimitedError
-	if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || rl.RetryAfter != 30*time.Second {
-		t.Fatalf("err = %v", err)
+	if _, err := c.Search(context.Background(), "ch", "x", SearchKinds, 1); err != nil {
+		t.Fatal(err)
 	}
-	if len(waited) != 1 || waited[0] != c.RateLimitWait || len(*reqs) != 2 {
-		t.Errorf("waited %v, %d requests", waited, len(*reqs))
-	}
-	// Without a Retry-After the wait is the 2 s default, under the cap.
-	waited = nil
-	c2, _, _ := newAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
-	c2.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
-	if _, err := c2.Storefront(context.Background(), "u"); !errors.Is(err, ErrRateLimited) || len(waited) != 1 || waited[0] != defaultRateLimitWait {
-		t.Errorf("no Retry-After: %v, waited %v", err, waited)
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	if len(dev.invalidated) != 1 || !slices.Equal(waited, want) || cuts.Load() != 4 {
+		t.Errorf("invalidated %v, waited %v, %d dev-2 requests", dev.invalidated, waited, cuts.Load())
 	}
 }
 

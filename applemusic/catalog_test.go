@@ -276,7 +276,7 @@ func TestCatalog_networkErrorsAndRetryable(t *testing.T) {
 	var waits int
 	down := &Client{BaseURL: "http://127.0.0.1:1", Dev: &fakeTokens{}, Tries: 3,
 		Sleep: func(context.Context, time.Duration) error { waits++; return nil }}
-	if _, err := down.SearchSongs(context.Background(), "ch", "x", 5); err == nil || !strings.Contains(err.Error(), "after 3 tries") || waits != 2 {
+	if _, err := down.SearchSongs(context.Background(), "ch", "x", 5); err == nil || !strings.Contains(err.Error(), "after 3 failed tries") || waits != 2 {
 		t.Errorf("unreachable: %v after %d waits", err, waits)
 	}
 	waits = 0
