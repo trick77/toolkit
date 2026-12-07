@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -336,7 +337,7 @@ func TestStallGuard_FiresAndNamesItsReason(t *testing.T) {
 
 	select {
 	case <-fired:
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("guard did not fire")
 	}
 	if got, _ := g.firedReason(); got != stallHeaders {
@@ -352,7 +353,7 @@ func TestStallGuard_ArmChangesTheReasonReported(t *testing.T) {
 
 	select {
 	case <-fired:
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("guard did not fire after re-arming")
 	}
 	if got, _ := g.firedReason(); got != stallIdle {
@@ -361,24 +362,28 @@ func TestStallGuard_ArmChangesTheReasonReported(t *testing.T) {
 }
 
 // Re-arming must actually postpone the deadline, or every long thinking phase
-// would be cancelled.
+// would be cancelled. On synctest's clock: on the wall's, a scheduler stall as
+// long as the bound fires the guard.
 func TestStallGuard_ArmPostponesFiring(t *testing.T) {
-	fired := make(chan struct{})
-	g := newStallGuard(func() { close(fired) }, 40*time.Millisecond, stallHeaders)
-	defer g.stop()
+	synctest.Test(t, func(t *testing.T) {
+		fired := make(chan struct{})
+		g := newStallGuard(func() { close(fired) }, 40*time.Millisecond, stallHeaders)
+		defer g.stop()
 
-	for i := 0; i < 5; i++ {
-		time.Sleep(10 * time.Millisecond)
-		g.arm(40*time.Millisecond, stallIdle)
-	}
-	select {
-	case <-fired:
-		t.Fatal("guard fired despite being re-armed inside its bound")
-	default:
-	}
-	if got, _ := g.firedReason(); got != "" {
-		t.Errorf("reason = %q, want empty while healthy", got)
-	}
+		for range 5 {
+			time.Sleep(10 * time.Millisecond)
+			g.arm(40*time.Millisecond, stallIdle)
+		}
+		synctest.Wait()
+		select {
+		case <-fired:
+			t.Fatal("guard fired despite being re-armed inside its bound")
+		default:
+		}
+		if got, _ := g.firedReason(); got != "" {
+			t.Errorf("reason = %q, want empty while healthy", got)
+		}
+	})
 }
 
 // arm is a no-op once the guard has fired: the request is already being
@@ -396,15 +401,17 @@ func TestStallGuard_ArmAfterFiringIsIgnored(t *testing.T) {
 }
 
 func TestStallGuard_StopPreventsFiring(t *testing.T) {
-	fired := make(chan struct{})
-	g := newStallGuard(func() { close(fired) }, 20*time.Millisecond, stallHeaders)
-	g.stop()
+	synctest.Test(t, func(t *testing.T) {
+		fired := make(chan struct{})
+		g := newStallGuard(func() { close(fired) }, 20*time.Millisecond, stallHeaders)
+		g.stop()
 
-	select {
-	case <-fired:
-		t.Fatal("guard fired after stop")
-	case <-time.After(100 * time.Millisecond):
-	}
+		select {
+		case <-fired:
+			t.Fatal("guard fired after stop")
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
 }
 
 func deref(p *int64) any {

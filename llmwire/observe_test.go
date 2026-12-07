@@ -22,7 +22,7 @@ func wantAll(t *testing.T, got string, wants ...string) {
 // The success line carries the figures and never the text.
 func TestChat_logsTheCallWithoutItsText(t *testing.T) {
 	srv := jsonServer(t, 200, goodCompletion)
-	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: time.Second, CallTimeout: 20 * time.Second})
+	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: 20 * time.Second})
 	if _, _, err := c.Chat(context.Background(), ChatRequest{
 		Model: "glm-5.3-flash", Messages: []Message{User("the secret prompt")}, Reasoning: ReasoningEffort("low"),
 	}); err != nil {
@@ -65,7 +65,7 @@ func TestChat_anomaliesAreNamedWarnings(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := jsonServer(t, 200, tc.body)
-			c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: time.Second, CallTimeout: 20 * time.Second})
+			c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: 20 * time.Second})
 			if _, _, err := c.Chat(context.Background(), hiRequest()); err != nil {
 				t.Fatal(err)
 			}
@@ -79,8 +79,8 @@ func TestChatStream_logsTheBoundThatFired(t *testing.T) {
 	srv := sseServer(t, []string{
 		`data: {"choices":[{"delta":{"content":"hel"}}]}`,
 		`data: {"choices":[{"delta":{"content":"lo"}}]}`,
-	}, reply{gap: 2 * time.Second})
-	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: 50 * time.Millisecond, CallTimeout: 20 * time.Second})
+	}, reply{gap: 30 * time.Second})
+	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: 500 * time.Millisecond, CallTimeout: 20 * time.Second})
 	s, _, err := c.ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatal(err)
@@ -90,13 +90,13 @@ func TestChatStream_logsTheBoundThatFired(t *testing.T) {
 		t.Fatalf("err = %v, want the idle bound", err)
 	}
 	wantAll(t, buf.String(), `level=WARN msg="llmwire call failed"`, "kind=chat_stream",
-		"error=\"llmwire: stream idle for 50ms\"", "total_ms=", "content_chars=3")
+		"error=\"llmwire: stream idle for 500ms\"", "total_ms=", "content_chars=3")
 }
 
 // A non-2xx is a Warn with the status; a 429 adds the retry hint.
 func TestChat_logsTheStatus(t *testing.T) {
 	srv := jsonServer(t, 429, `{"error":{"message":"slow down"}}`)
-	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: time.Second, CallTimeout: 20 * time.Second})
+	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: 20 * time.Second})
 	if _, _, err := c.Chat(context.Background(), hiRequest()); err == nil {
 		t.Fatal("want an error")
 	}
@@ -107,7 +107,7 @@ func TestChat_logsTheStatus(t *testing.T) {
 // out is the caller's.
 func TestStats_sumPerModel(t *testing.T) {
 	srv := jsonServer(t, 200, goodCompletion)
-	c, _ := capture(t, Config{BaseURL: srv.URL, IdleTimeout: time.Second, CallTimeout: 20 * time.Second})
+	c, _ := capture(t, Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: 20 * time.Second})
 	for range 2 {
 		if _, _, err := c.Chat(context.Background(), hiRequest()); err != nil {
 			t.Fatal(err)
@@ -144,7 +144,7 @@ func TestStats_sumPerModel(t *testing.T) {
 // validation warnings on the line.
 func TestChat_renderFailureIsLoggedAndCounted(t *testing.T) {
 	srv := jsonServer(t, 200, goodCompletion)
-	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: time.Second, CallTimeout: 20 * time.Second})
+	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: 20 * time.Second})
 	req := hiRequest()
 	req.ToolChoice = ToolChoice{Mode: ToolChoiceAuto} // a validation warning
 	req.ExtraBody = map[string]any{"x": make(chan int)}

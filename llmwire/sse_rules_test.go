@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -63,34 +64,37 @@ func TestToolCallIdleTimeout_ResponsesAndMessages(t *testing.T) {
 		"messages":  {opusStream, opusRequest, 9},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// After the tool call starts, without the bound: a stall.
-			srv := sseServer(t, tc.lines, reply{pauseAfter: tc.toolStart, pause: 300 * time.Millisecond})
-			c := streamClient(t, srv.URL, 100*time.Millisecond)
-			if _, err := collectStream(t, c, tc.req(User("weather?"))); !errors.Is(err, ErrStreamIdle) {
-				t.Fatalf("without the bound: err = %v, want ErrStreamIdle", err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				// After the tool call starts, without the bound: a stall.
+				pauseInCall := reply{pauseAfter: tc.toolStart, pause: 1500 * time.Millisecond}
+				c := bubbleStream(t, 500*time.Millisecond, tc.lines, pauseInCall)
+				if _, err := collectStream(t, c, tc.req(User("weather?"))); !errors.Is(err, ErrStreamIdle) {
+					t.Fatalf("without the bound: err = %v, want ErrStreamIdle", err)
+				}
 
-			// The same silence with the bound: not a stall.
-			req := tc.req(User("weather?"))
-			req.ToolCallIdleTimeout = 2 * time.Second
-			res, err := collectStream(t, c, req)
-			if err != nil {
-				t.Fatalf("with the bound: %v", err)
-			}
-			if len(res.ToolCalls) != 1 || res.ToolCalls[0].Name != "get_weather" {
-				t.Fatalf("tool calls = %#v", res.ToolCalls)
-			}
+				// The same silence with the wider one: not a stall.
+				c = bubbleStream(t, 500*time.Millisecond, tc.lines, pauseInCall)
+				req := tc.req(User("weather?"))
+				req.ToolCallIdleTimeout = 10 * time.Second
+				res, err := collectStream(t, c, req)
+				if err != nil {
+					t.Fatalf("with the bound: %v", err)
+				}
+				if len(res.ToolCalls) != 1 || res.ToolCalls[0].Name != "get_weather" {
+					t.Fatalf("tool calls = %#v", res.ToolCalls)
+				}
 
-			// Before any tool call the narrow bound still guards.
-			srv = sseServer(t, tc.lines, reply{pauseAfter: 0, pause: 300 * time.Millisecond})
-			c = streamClient(t, srv.URL, 100*time.Millisecond)
-			_, err = collectStream(t, c, req)
-			if !errors.Is(err, ErrStreamIdle) {
-				t.Fatalf("before the tool call: err = %v, want ErrStreamIdle", err)
-			}
-			if !strings.Contains(err.Error(), stallIdle) {
-				t.Errorf("error = %v, want it to name %q", err, stallIdle)
-			}
+				// Before any tool call the narrow bound still guards.
+				c = bubbleStream(t, 500*time.Millisecond, tc.lines, reply{pauseAfter: 0, pause: time.Minute})
+				_, err = collectStream(t, c, req)
+				if !errors.Is(err, ErrStreamIdle) {
+					t.Fatalf("before the tool call: err = %v, want ErrStreamIdle", err)
+				}
+				// The wide bound would fire in this silence too: the message tells which did.
+				if want := stallIdle + " for 500ms"; !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to name %q", err, want)
+				}
+			})
 		})
 	}
 }
@@ -110,15 +114,18 @@ func TestKeepaliveDoesNotRearm_ResponsesAndMessages(t *testing.T) {
 			for range 10 {
 				lines = append(lines, ": ping", "")
 			}
-			srv := sseServer(t, lines, reply{gap: 30 * time.Millisecond})
-			c := streamClient(t, srv.URL, 200*time.Millisecond)
-			_, err := collectStream(t, c, tc.req(User("weather?")))
-			if !errors.Is(err, ErrStreamIdle) {
-				t.Fatalf("err = %v, want the idle guard", err)
-			}
-			if !strings.Contains(err.Error(), stallIdle) {
-				t.Errorf("error = %v, want it to name %q", err, stallIdle)
-			}
+			// Fake clock: a client held up past the last line would see the stream
+			// end, not the guard.
+			synctest.Test(t, func(t *testing.T) {
+				c := bubbleStream(t, 200*time.Millisecond, lines, reply{gap: 30 * time.Millisecond})
+				_, err := collectStream(t, c, tc.req(User("weather?")))
+				if !errors.Is(err, ErrStreamIdle) {
+					t.Fatalf("err = %v, want the idle guard", err)
+				}
+				if !strings.Contains(err.Error(), stallIdle) {
+					t.Errorf("error = %v, want it to name %q", err, stallIdle)
+				}
+			})
 		})
 	}
 }

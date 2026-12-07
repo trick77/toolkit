@@ -279,10 +279,7 @@ func TestFeedEventBytesServeFile(t *testing.T) {
 		received, _ := io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		// The client can hold the whole body before the server's handler (and the access log) returns.
-		deadline := time.Now().Add(5 * time.Second)
-		for feed.count() == 0 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
+		waitFor(t, "the feed's event", func() bool { return feed.count() > 0 })
 		if ev := feed.one(t); ev.Bytes != received || ev.Status != 200 {
 			t.Errorf("%s %s: bytes %d, status %d; want %d (received), 200", tc.method, tc.path, ev.Bytes, ev.Status,
 				received)

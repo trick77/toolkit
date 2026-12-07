@@ -174,14 +174,19 @@ func TestSource_slowRefreshDoesNotBlockAValidToken(t *testing.T) {
 	defer close(release)
 	s := &Source{BaseURL: srv.URL, HTTP: srv.Client(), Now: func() time.Time { return now }}
 	s.Seed(Token{Value: "kept", Expires: now.Add(12 * time.Hour)}) // in the refresh window
-	start := time.Now()
-	for range 3 {
-		if got, err := s.Token(context.Background()); err != nil || got != "kept" {
-			t.Fatalf("token %q, %v", got, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 3 {
+			if got, err := s.Token(context.Background()); err != nil || got != "kept" {
+				t.Errorf("token %q, %v", got, err)
+			}
 		}
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("callers waited %v on the refresh", d)
+	}()
+	select {
+	case <-done:
+	case <-time.After(fetchTimeout * 2 / 3): // past fetchTimeout, a caller waiting on the refresh returns too
+		t.Fatal("callers waited on the refresh")
 	}
 }
 
