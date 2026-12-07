@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nicholas-fedor/shoutrrr/pkg/types"
+
 	"github.com/trick77/toolkit/notify"
 )
 
@@ -198,6 +200,11 @@ func TestChannelsConcurrentSendsKeepTheirTitles(t *testing.T) {
 	}
 }
 
+// sendGuard is how long a cancelled send may take to end. Under shoutrrr's own
+// bound on a send without a deadline: past it, a send that never saw the
+// context ends too, and passes for one that did.
+const sendGuard = types.DefaultSendTimeout * 4 / 5
+
 // hanging answers nothing until release closes or the client goes away;
 // arrived gets one value per request.
 func hanging(t *testing.T) (srv *httptest.Server, arrived chan struct{}, release chan struct{}) {
@@ -240,7 +247,7 @@ func TestChannelsDeliverCancelsWithContext(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(sendGuard):
 		t.Fatal("the send outlived its cancelled context")
 	}
 }
@@ -256,17 +263,26 @@ func TestChannelsTimeout(t *testing.T) {
 	if slow.Timeout() != 100*time.Millisecond {
 		t.Errorf("timeout = %v", slow.Timeout())
 	}
-	start := time.Now()
-	out, done := slow.Deliver(context.Background(), "t", "b")
+	var (
+		out       []notify.Delivery
+		done      <-chan struct{}
+		delivered = make(chan struct{})
+	)
+	go func() {
+		out, done = slow.Deliver(context.Background(), "t", "b")
+		close(delivered)
+	}()
+	select {
+	case <-delivered:
+	case <-time.After(notify.SendTimeout * 2 / 3): // under the bound SetTimeout replaced
+		t.Fatal("Deliver still waiting on a hanging channel")
+	}
 	if len(out) != 1 || out[0].Err == nil || out[0].Err.Error() != "timed out after 100ms" {
 		t.Errorf("hanging channel: %+v", out)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("Deliver waited %v on a hanging channel", d)
-	}
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(sendGuard):
 		t.Fatal("the send outlived its timeout")
 	}
 

@@ -19,6 +19,10 @@ import (
 
 // --- clocks -----------------------------------------------------------------
 
+// hangGuard ends a wait for what never comes; generous, so that a loaded
+// machine does not reach it.
+const hangGuard = 30 * time.Second
+
 // testStart is the instant every pinned clock starts from. A rate depends on
 // wall-clock day and hour, so a test that prices anything pins it here.
 var testStart = time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
@@ -152,8 +156,12 @@ func jsonServer(t *testing.T, status int, body string, opts ...reply) *testServe
 // a tool and then goes silent while it serializes the argument.
 func sseServer(t *testing.T, lines []string, opts ...reply) *testServer {
 	t.Helper()
-	o := first(t, opts)
-	return serve(t, func(w http.ResponseWriter, r *http.Request) {
+	return serve(t, sseHandler(lines, first(t, opts)))
+}
+
+// sseHandler is sseServer's handler.
+func sseHandler(lines []string, o reply) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		o.preamble(w, "text/event-stream", http.StatusOK)
 		flusher, _ := w.(http.Flusher)
 		for i, line := range lines {
@@ -175,7 +183,7 @@ func sseServer(t *testing.T, lines []string, opts ...reply) *testServer {
 				}
 			}
 		}
-	})
+	}
 }
 
 // Frames the stream tests share.
@@ -213,6 +221,27 @@ func clientOn(t *testing.T, url string, cfg ...Config) *Client {
 func streamClient(t *testing.T, url string, idle time.Duration) *Client {
 	t.Helper()
 	return clientOn(t, url, Config{IdleTimeout: idle, CallTimeout: 20 * time.Second})
+}
+
+// bubbleClient is clientOn against handler over an in-memory network, for the
+// tests of the time bounds: in a synctest bubble the bounds and the handler's
+// pauses run on the fake clock, where a loaded machine trips none of them.
+func bubbleClient(t *testing.T, handler http.HandlerFunc, cfg Config) *Client {
+	t.Helper()
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Read first: until then the server does not see the client go away.
+		_, _ = io.Copy(io.Discard, r.Body)
+		handler(w, r)
+	}))
+	cfg.HTTPClient = srv.Client()
+	return clientOn(t, "http://example.com", cfg)
+}
+
+// bubbleStream is streamClient over the in-memory network, lines streamed as
+// sseServer does.
+func bubbleStream(t *testing.T, idle time.Duration, lines []string, o reply) *Client {
+	t.Helper()
+	return bubbleClient(t, sseHandler(lines, o), Config{IdleTimeout: idle, CallTimeout: 2 * time.Minute})
 }
 
 // capture builds a client whose log lines land in the returned buffer, at Debug

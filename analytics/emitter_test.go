@@ -92,9 +92,12 @@ func startTest(t *testing.T, tun tuning, f *fakeCollector) *Emitter {
 	return e
 }
 
+// hangGuard ends a wait for what never comes; generous, so that a loaded machine does not reach it.
+const hangGuard = 30 * time.Second
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -284,7 +287,7 @@ func TestEmitterDropsWhenFull(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("Enqueue blocked")
 	}
 	if s := e.Stats(); s.Dropped != 100-4 {
@@ -781,7 +784,7 @@ func TestEmitterShutdownFlushesAndLeavesNoGoroutine(t *testing.T) {
 	shutdown(t, e) // twice is fine
 }
 
-// A shutdown deadline cuts the send in flight; Shutdown still returns only after the sender is gone.
+// The end of Shutdown's context cuts the send in flight; Shutdown still returns only after the sender is gone.
 func TestEmitterShutdownDeadline(t *testing.T) {
 	f := &fakeCollector{respond: func(_ int, r *http.Request) (*http.Response, error) {
 		<-r.Context().Done()
@@ -791,14 +794,20 @@ func TestEmitterShutdownDeadline(t *testing.T) {
 	tun.sendTimeout = time.Hour
 	e := start(testCfg, slog.New(slog.DiscardHandler), tun, f)
 	e.Enqueue(Event{IP: testIP, Path: "/stuck"})
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	if err := e.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Shutdown = %v, want the deadline", err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("Shutdown took %v", d)
+	result := make(chan error, 1)
+	go func() { result <- e.Shutdown(ctx) }()
+	// The event goes out with Shutdown's own flush: ctx ends once that send is in flight.
+	waitFor(t, "the stuck send", func() bool { return len(f.requests()) == 1 })
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Shutdown = %v, want its context's error", err)
+		}
+	case <-time.After(hangGuard): // far under sendTimeout, which ends the send otherwise
+		t.Fatal("Shutdown outlived its context")
 	}
 	select {
 	case <-e.done:

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -576,15 +577,14 @@ func TestChatStreamMessages_PingDoesNotRearm(t *testing.T) {
 	for range 20 {
 		pings = append(pings, `data: {"type":"ping"}`)
 	}
-	srv := sseServer(t, pings, reply{gap: 30 * time.Millisecond})
-	c := streamClient(t, srv.URL, 200*time.Millisecond)
-	s, _, err := c.ChatStream(context.Background(), opusRequest(User("weather?")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Collect(nil); !errors.Is(err, ErrStreamIdle) {
-		t.Errorf("err = %v, want the idle guard", err)
-	}
+	// Fake clock: a client held up past the last ping would see the stream end,
+	// not the guard.
+	synctest.Test(t, func(t *testing.T) {
+		c := bubbleStream(t, 200*time.Millisecond, pings, reply{gap: 30 * time.Millisecond})
+		if _, err := collectStream(t, c, opusRequest(User("weather?"))); !errors.Is(err, ErrStreamIdle) {
+			t.Errorf("err = %v, want the idle guard", err)
+		}
+	})
 }
 
 // Chat end to end: the route, the key in x-api-key and never a bearer, the

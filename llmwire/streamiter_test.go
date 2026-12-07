@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -25,7 +26,7 @@ func TestChatStream_EventsThenResult(t *testing.T) {
 		"data: [DONE]",
 	})
 
-	s, warnings, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, warnings, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -83,7 +84,7 @@ func TestChatStream_ToolCallFragments(t *testing.T) {
 		"data: [DONE]",
 	})
 
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), ChatRequest{
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), ChatRequest{
 		Model:    "glm-5.3-flash",
 		Messages: []Message{User("hi")},
 		Tools:    []Tool{{Name: "search"}},
@@ -122,35 +123,40 @@ func TestChatStream_ToolCallFragments(t *testing.T) {
 // not kill the call: the idle guard measures the ENDPOINT's silence, and charging
 // consumer latency to it would abort a stream whose model was producing perfectly.
 func TestChatStream_SlowConsumerIsNotAStall(t *testing.T) {
-	lines := make([]string, 0, 12)
-	for i := 0; i < 10; i++ {
-		lines = append(lines, fmt.Sprintf(`data: {"choices":[{"delta":{"content":"%d"}}]}`, i))
-	}
-	lines = append(lines,
-		`data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}`,
-		"data: [DONE]")
-	srv := sseServer(t, lines)
-
-	// An idle bound far shorter than the consumer's own pace.
-	s, _, err := streamClient(t, srv.URL, 60*time.Millisecond).ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	defer s.Close()
-
-	var got string
-	for s.Next() {
-		if ev := s.Event(); ev.Kind == EventContent {
-			got += ev.Text
-			time.Sleep(25 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		lines := make([]string, 0, 12)
+		for i := 0; i < 10; i++ {
+			lines = append(lines, fmt.Sprintf(`data: {"choices":[{"delta":{"content":"%d"}}]}`, i))
 		}
-	}
-	if err := s.Err(); err != nil {
-		t.Fatalf("a slow consumer was reported as a stream failure: %v", err)
-	}
-	if got != "0123456789!" {
-		t.Errorf("content = %q", got)
-	}
+		lines = append(lines,
+			`data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}`,
+			"data: [DONE]")
+		// Frames well inside the idle bound, the last ones still unsent when a reader
+		// held up by the consumer would trip it; that bound far shorter than the
+		// consumer's pause.
+		c := bubbleStream(t, 500*time.Millisecond, lines, reply{gap: 100 * time.Millisecond})
+		s, _, err := c.ChatStream(context.Background(), hiRequest())
+		if err != nil {
+			t.Fatalf("ChatStream: %v", err)
+		}
+		defer s.Close()
+
+		var got string
+		for s.Next() {
+			if ev := s.Event(); ev.Kind == EventContent {
+				if got == "" {
+					time.Sleep(time.Second)
+				}
+				got += ev.Text
+			}
+		}
+		if err := s.Err(); err != nil {
+			t.Fatalf("a slow consumer was reported as a stream failure: %v", err)
+		}
+		if got != "0123456789!" {
+			t.Errorf("content = %q", got)
+		}
+	})
 }
 
 // A genuinely silent endpoint is still caught, and the error names the bound.
@@ -224,7 +230,7 @@ func TestChatStream_ErrorFrameInsideA200(t *testing.T) {
 		`data: {"error":{"message":"upstream exploded","code":"1210"}}`,
 	})
 
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -245,7 +251,7 @@ func TestChatStream_ErrorFrameInsideA200(t *testing.T) {
 func TestChatStream_TruncatedStreamIsAnError(t *testing.T) {
 	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"half"}}]}`})
 
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -265,7 +271,7 @@ func TestChatStream_PreFlightFailuresReturnImmediately(t *testing.T) {
 			t.Error("a refused request was sent anyway")
 		}))
 		t.Cleanup(srv.Close)
-		s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), ChatRequest{
+		s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), ChatRequest{
 			Model:     "glm-5.3-flash",
 			Messages:  []Message{User("hi")},
 			Reasoning: ReasoningOff(),
@@ -281,7 +287,7 @@ func TestChatStream_PreFlightFailuresReturnImmediately(t *testing.T) {
 
 	t.Run("401 arrives as an error, not as an empty stream", func(t *testing.T) {
 		srv := jsonServer(t, http.StatusUnauthorized, `{"error":{"message":"bad key","code":"401"}}`)
-		s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+		s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 		if s != nil {
 			t.Error("a 401 returned a stream")
 		}
@@ -296,7 +302,7 @@ func TestChatStream_PreFlightFailuresReturnImmediately(t *testing.T) {
 func TestChatStream_BodyRequestsStreaming(t *testing.T) {
 	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}`, doneFrame})
 
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -337,7 +343,7 @@ func TestChatStream_CollectDrainsToTheResult(t *testing.T) {
 		`data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}`,
 		"data: [DONE]",
 	})
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -366,7 +372,7 @@ func TestChatStream_CollectReturnsTheErrorWithThePartialResult(t *testing.T) {
 	srv := sseServer(t, []string{
 		`data: {"choices":[{"delta":{"content":"partial"}}]}`,
 	})
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -390,7 +396,7 @@ func TestChatStream_CollectWithoutACallbackStillCollects(t *testing.T) {
 		`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`,
 		"data: [DONE]",
 	})
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -536,7 +542,7 @@ func TestChatStream_ErrorFrameKeepsThePartialResult(t *testing.T) {
 		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{}"}}]}}]}`,
 		`data: {"error":{"message":"upstream exploded","code":"1210"}}`,
 	})
-	s, _, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -563,7 +569,7 @@ func TestChatStream_ReturnedWarningsAreTheCallersOwn(t *testing.T) {
 	// and spare capacity.
 	req := hiRequest()
 	req.ToolChoice = ToolChoice{Mode: ToolChoiceAuto}
-	s, warnings, err := streamClient(t, srv.URL, time.Second).ChatStream(context.Background(), req)
+	s, warnings, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), req)
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}

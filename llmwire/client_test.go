@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -224,44 +225,36 @@ func TestRawStream_IdleStallNamesItsBound(t *testing.T) {
 // making progress. They deliberately do NOT re-arm the idle guard, or a
 // heartbeat-emitting upstream masks a model that has stalled completely.
 func TestRawStream_KeepaliveCommentsDoNotReArmTheIdleGuard(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		fl := w.(http.Flusher)
-		fl.Flush()
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}\n\n"))
-		fl.Flush()
-		// Ping forever, send no further data frame.
-		for {
-			select {
-			case <-release:
-				return
-			case <-r.Context().Done():
-				return
-			case <-time.After(10 * time.Millisecond):
-				if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+	// On the fake clock no gap between two pings reaches the idle bound, so a
+	// guard the keepalives re-arm never fires: the call cap ends the stream
+	// instead, and the error names that.
+	synctest.Test(t, func(t *testing.T) {
+		c := bubbleClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}\n\n"))
+			fl.Flush()
+			// Ping forever, send no further data frame.
+			for {
+				select {
+				case <-r.Context().Done():
 					return
+				case <-time.After(10 * time.Millisecond):
+					if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+						return
+					}
+					fl.Flush()
 				}
-				fl.Flush()
 			}
+		}, Config{HeaderTimeout: 5 * time.Second, IdleTimeout: 80 * time.Millisecond, CallTimeout: 2 * time.Second})
+		_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
+		if err == nil {
+			t.Fatal("expected the idle guard to fire despite the keepalives")
 		}
-	}))
-	defer srv.Close()
-	defer close(release)
-
-	c := New(Config{BaseURL: srv.URL, HeaderTimeout: 5 * time.Second, IdleTimeout: 80 * time.Millisecond})
-	start := time.Now()
-	_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
-	if err == nil {
-		t.Fatal("expected the idle guard to fire despite the keepalives")
-	}
-	if !strings.Contains(err.Error(), stallIdle) {
-		t.Errorf("error = %v, want it to name %q", err, stallIdle)
-	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Errorf("took %v — the keepalives appear to be re-arming the guard", elapsed)
-	}
+		if !strings.Contains(err.Error(), stallIdle) {
+			t.Errorf("error = %v, want it to name %q", err, stallIdle)
+		}
+	})
 }
 
 // A stream that stays alive forever without finishing still has to end.
