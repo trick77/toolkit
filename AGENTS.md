@@ -18,6 +18,9 @@
   A 404 is retried: Traefik answers it while the collector's container is recreated, and each deploy of it lost every
   app's batches. Another 4xx drops the batch: kept, one a firewall refuses for its probe paths blocks the feed. `maxAge` < 1 h: Trakk files an event over an hour old at
   the receive time.
+- cron: lifted from loom's `internal/schedule`; loom still runs its own copy until it switches. Consumer: flow. The
+  floor between runs is the caller's (loom 12 h as a cost brake, flow 1 h). No outside system behind it: here and
+  not in kit because it is a feature two apps share, not base plumbing.
 - notify: shoutrrr is the nicholas-fedor fork, not containrrr (owner's call, an exception to the 1k-star rule).
   Consumers: netra, trakk. Six services only (owner): most are never needed, and each is build weight in every app
   that notifies. Never import shoutrrr's router, not even from a test: it imports every service, MQTT (paho,
