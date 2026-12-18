@@ -161,6 +161,9 @@ type wirePlan struct {
 	// an encrypted item: without it a stateless call gets reasoning it cannot
 	// replay.
 	encryptedReasoning bool
+	// reasoningSummary says to ask a Responses model for a readable summary of
+	// its reasoning (ChatRequest.ShowReasoning).
+	reasoningSummary bool
 	// summarizedThinking says to ask a Messages model for its thinking as a
 	// streamed summary (messages.go head comment).
 	summarizedThinking bool
@@ -225,6 +228,11 @@ func (c *Client) plan(req ChatRequest, stream bool) (*wirePlan, []Warning, error
 	// thinking and was demoted still gets a thinking model, so their temperature
 	// really is inert — and reading the original request would say the opposite.
 	v.reasoningActive = reasoningActive(v.out.Reasoning, p.Reasoning)
+	showReasoning := req.ShowReasoning && v.reasoningActive
+	if showReasoning && p.WireAPI == WireChatCompletions && p.Reasoning.StreamField == "" {
+		v.warn(WarnUnsupported, "show_reasoning", "this model is not known to return its reasoning text on "+
+			"Chat Completions, and the protocol has no way to ask for it; Reasoning will likely stay empty")
+	}
 	v.checkSampling("temperature", req.Temperature, p.Temperature, &v.out.Temperature)
 	v.checkSampling("top_p", req.TopP, p.TopP, &v.out.TopP)
 	v.checkTools(req)
@@ -232,6 +240,11 @@ func (c *Client) plan(req ChatRequest, stream bool) (*wirePlan, []Warning, error
 	v.checkMaxTokens(req)
 	v.checkAnswerBudget(req)
 	v.checkExtraBody(req)
+	if _, set := req.ExtraBody["reasoning"]; set && req.ShowReasoning && p.WireAPI == WireResponses {
+		// ExtraBody replaces the object whole: the summary would be lost while
+		// the log line says it was asked for.
+		v.reject("show_reasoning", "ShowReasoning and ExtraBody reasoning both set the reasoning object; set one")
+	}
 	if p.WireAPI == WireMessages && p.MidConversationSystem {
 		v.inPlace = systemInPlace(v.out.Messages)
 	}
@@ -257,6 +270,7 @@ func (c *Client) plan(req ChatRequest, stream bool) (*wirePlan, []Warning, error
 		// tighten-only profile key exists for.
 		includeUsage:       stream && p.Streaming.NeedsIncludeUsage && p.Streaming.AcceptsStreamOptions,
 		encryptedReasoning: p.WireAPI == WireResponses && p.Reasoning.Supported,
+		reasoningSummary:   p.WireAPI == WireResponses && showReasoning,
 		summarizedThinking: p.WireAPI == WireMessages && p.Reasoning.Supported,
 		// No system text, no system block to mark.
 		cacheSystem:   p.WireAPI == WireMessages && v.out.Cache != CacheNone && systemText(v.out.Messages, v.inPlace) != "",

@@ -300,7 +300,22 @@ type ChatRequest struct {
 	Model    string
 	Messages []Message
 
-	Reasoning   ReasoningRequest
+	Reasoning ReasoningRequest
+	// ShowReasoning says the caller wants to show the model's thinking:
+	// EventReasoning on a stream, Reasoning on the result. It never changes how
+	// much the model thinks.
+	//
+	// Only the Responses protocol has to be asked: there it requests a summary
+	// (reasoning.summary "auto"), which the model may still leave out, and for
+	// which OpenAI documents that some models need a verified organization.
+	// NOT measured. Messages always asks for its summary, and the Chat
+	// Completions models that show their thinking stream it unasked, so it
+	// sends nothing on either. A Chat Completions model not known to show any
+	// gets a Warning. A request that switches thinking off has nothing to show
+	// and sends nothing. Refused on Responses beside an ExtraBody "reasoning",
+	// which would replace it.
+	ShowReasoning bool
+
 	Temperature *float64
 	TopP        *float64
 	// MaxTokens caps the completion. Written once here; the profile decides

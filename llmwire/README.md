@@ -2,10 +2,10 @@
 
 A dependency-light Go library for talking to **OpenAI-compatible** inference
 endpoints, and to Claude over Anthropic's own protocol — chat, tools, vision,
-embeddings and typed decisions — with each model's quirks kept as data rather than scattered through
-call sites. It is an adapter over model dialects, not over vendors: one request
-contract, and the per-model bends, the wire protocol included, live in
-`profiles.yaml`.
+embeddings and typed decisions — with each model's quirks kept as data rather
+than scattered through call sites. It is an adapter over model dialects, not
+over vendors: one request contract, and the per-model bends, the wire protocol
+included, live in `profiles.yaml`.
 
 ```go
 // The host comes from the model's profile (profiles.yaml carries each
@@ -199,6 +199,10 @@ log.Print(resp.ReasoningSent) // "off", "low", "medium", "budget:256", or "" (de
   resolved level (`DefaultReasoningOverhead` = 1024 where unmeasured, 0 with
   thinking off, the budget itself on a budget), clamped to `max_output`.
   Refused beside `MaxTokens`.
+- `ShowReasoning`: set it to show the model's thinking (`EventReasoning`,
+  `Reasoning`). On `/responses` it asks for a summary, which nothing else does;
+  MiMo, GLM and Claude send theirs either way. A model not known to return any
+  gets a `Warning`.
 - `Profile.DisplayName` is the human label; `Profile.Streaming.BuffersToolArgs`
   says when to widen `ToolCallIdleTimeout`.
 - `ForModel(id)` is the one-host client for `ListModels` and the raw calls.

@@ -328,6 +328,137 @@ func TestReadResponsesStream_ReasoningItemFromCompleted(t *testing.T) {
 	}
 }
 
+// ShowReasoning adds reasoning.summary and nothing else; without it the body is
+// what it always was.
+func TestRenderResponses_ShowReasoning(t *testing.T) {
+	c := testClient(t, nil)
+	for name, tc := range map[string]struct {
+		model string
+		want  ReasoningRequest
+		show  bool
+		body  any
+	}{
+		"unasked, no effort": {"gpt-6.2-sol", nil, false, nil},
+		"unasked":            {"gpt-6.2-sol", ReasoningEffort("high"), false, map[string]any{"effort": "high"}},
+		"no effort":          {"gpt-6.2-sol", nil, true, map[string]any{"summary": "auto"}},
+		"beside an effort":   {"gpt-6.2-sol", ReasoningEffort("high"), true, map[string]any{"effort": "high", "summary": "auto"}},
+		"beside an intent":   {"gpt-6.2-sol", ReasoningMinimal(), true, map[string]any{"effort": "low", "summary": "auto"}},
+	} {
+		pl, warnings, err := c.plan(ChatRequest{Model: tc.model, Messages: []Message{User("hi")},
+			Reasoning: tc.want, ShowReasoning: tc.show}, true)
+		if err != nil || len(warnings) != 0 {
+			t.Fatalf("%s: %v, warnings %v", name, err, warnings)
+		}
+		if got := renderedBody(t, pl)["reasoning"]; !reflect.DeepEqual(got, tc.body) {
+			t.Errorf("%s: reasoning = %v, want %v", name, got, tc.body)
+		}
+	}
+
+	// The whole body of a request that does not ask, to the byte.
+	raw, err := mustPlan(t, c, ChatRequest{Model: "gpt-6.2-sol", Messages: []Message{User("hi")},
+		Reasoning: ReasoningEffort("high")}, true).render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"include":["reasoning.encrypted_content"],"input":[{"content":"hi","role":"user"}],` +
+		`"model":"gpt-6.2-sol","reasoning":{"effort":"high"},"store":false,"stream":true}`; string(raw) != want {
+		t.Errorf("body without ShowReasoning =\n%s\nwant\n%s", raw, want)
+	}
+
+	// ExtraBody would replace the object and drop the summary unseen. Without
+	// ShowReasoning it wins as before.
+	extra := ChatRequest{Model: "gpt-6.2-sol", Messages: []Message{User("hi")},
+		ExtraBody: map[string]any{"reasoning": map[string]any{"effort": "low"}}}
+	if got := renderedBody(t, mustPlan(t, c, extra, true))["reasoning"]; !reflect.DeepEqual(got, map[string]any{"effort": "low"}) {
+		t.Errorf("ExtraBody alone: reasoning = %v", got)
+	}
+	extra.ShowReasoning = true
+	var unsup *UnsupportedError
+	if _, _, err := c.plan(extra, true); !errors.As(err, &unsup) || unsup.Feature != "show_reasoning" {
+		t.Errorf("ShowReasoning beside ExtraBody reasoning: %v", err)
+	}
+
+	// Nothing to show: the off switch goes out alone.
+	reg := registryFrom(t, "profiles:\n  - id: m\n    wire_api: responses\n    max_tokens_param: max_output_tokens\n"+
+		"    reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: effort, effort_values: [none, low]}\n")
+	pl := mustPlan(t, testClient(t, reg), ChatRequest{Model: "m", Messages: []Message{User("hi")},
+		Reasoning: ReasoningOff(), ShowReasoning: true}, false)
+	if got := renderedBody(t, pl)["reasoning"]; !reflect.DeepEqual(got, map[string]any{"effort": "none"}) {
+		t.Errorf("thinking off: reasoning = %v", got)
+	}
+}
+
+// Off the Responses protocol ShowReasoning never touches the body. It warns
+// only where no reasoning text is known to come.
+func TestPlan_ShowReasoningOnOtherProtocols(t *testing.T) {
+	c := testClient(t, nil)
+	for model, warns := range map[string]bool{
+		"mimo-v2.6-flash": false, "glm-5.3-flash": false, "claude-opus-5-5": false, "gpt-5.5": true,
+	} {
+		req := ChatRequest{Model: model, Messages: []Message{User("hi")}}
+		before, _ := mustPlan(t, c, req, true).render()
+		req.ShowReasoning = true
+		pl, warnings, err := c.plan(req, true)
+		if err != nil {
+			t.Fatalf("%s: %v", model, err)
+		}
+		if after, _ := pl.render(); string(after) != string(before) {
+			t.Errorf("%s: body changed\n%s\n%s", model, before, after)
+		}
+		if got := strings.Contains(Warnings(warnings), "show_reasoning"); got != warns || len(warnings) > 1 {
+			t.Errorf("%s: warnings %v, want one: %v", model, warnings, warns)
+		}
+	}
+}
+
+// End to end: the summary is asked for, streams as EventReasoning with its
+// parts apart, reads the same on the result, and goes back with its item in
+// the next round of a tool loop.
+func TestChatStream_ReasoningSummary(t *testing.T) {
+	const item = `{"id":"rs_1","type":"reasoning","content":[],"encrypted_content":"ENC",` +
+		`"summary":[{"type":"summary_text","text":"**Plan** look it up"},{"type":"summary_text","text":"**Then** answer"}]}`
+	srv := sseServer(t, []string{
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"**Plan** "}`,
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"look it up"}`,
+		`data: {"type":"response.reasoning_summary_text.done","output_index":0,"summary_index":0,"text":"**Plan** look it up"}`,
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"**Then** answer"}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[` + item + `,` +
+			`{"type":"function_call","id":"fc_1","call_id":"c1","name":"get_weather","arguments":"{}"}],` +
+			`"usage":{"input_tokens":1,"output_tokens":1}}}`,
+	})
+	c, buf := capture(t, Config{BaseURL: srv.URL})
+	req := ChatRequest{Model: "gpt-6.2-sol", Messages: []Message{User("weather?")}, Tools: []Tool{weatherTool}, ShowReasoning: true}
+	s, _, err := c.ChatStream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var shown strings.Builder
+	for s.Next() {
+		if ev := s.Event(); ev.Kind == EventReasoning {
+			shown.WriteString(ev.Text)
+		}
+	}
+	if err := s.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(srv.lastBody()), `"reasoning":{"summary":"auto"}`) {
+		t.Errorf("sent %s", srv.lastBody())
+	}
+	const want = "**Plan** look it up\n\n**Then** answer"
+	if shown.String() != want || s.Result().Reasoning != want {
+		t.Errorf("streamed %q, result %q, want %q", shown.String(), s.Result().Reasoning, want)
+	}
+	wantAll(t, buf.String(), "reasoning_summary=auto")
+
+	req.Messages = append(req.Messages, s.Result().Assistant(), ToolResult("c1", "sunny"))
+	input, _ := json.Marshal(renderedBody(t, mustPlan(t, c, req, true))["input"])
+	if replay := `{"encrypted_content":"ENC","id":"rs_1","summary":[{"text":"**Plan** look it up","type":"summary_text"},` +
+		`{"text":"**Then** answer","type":"summary_text"}],"type":"reasoning"}`; !strings.Contains(string(input), replay) {
+		t.Errorf("replayed input %s", input)
+	}
+}
+
 func TestReadResponsesStream_ArgumentsFromDoneWithoutDeltas(t *testing.T) {
 	_, events, err := readResponsesSSE(t, []string{
 		`data: {"type":"response.output_item.added","output_index":3,"item":{"type":"function_call","call_id":"c","name":"f"}}`,
