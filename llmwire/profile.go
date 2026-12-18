@@ -31,10 +31,14 @@ type Endpoint string
 const (
 	EndpointChat       Endpoint = "chat"
 	EndpointEmbeddings Endpoint = "embeddings"
+	// EndpointDecisions answers typed questions with probabilities
+	// (Client.Decide), never with text.
+	EndpointDecisions Endpoint = "decisions"
 )
 
-// WireAPI is which request protocol a chat profile speaks. All of them carry
-// the same intents; only the body, the reply and the stream differ.
+// WireAPI is which request protocol a chat or a decisions profile speaks. All
+// chat protocols carry the same intents; only the body, the reply and the
+// stream differ.
 //
 // A profile fact fixed at load, never chosen per request: a conversation that
 // switched protocol between rounds would lose the reasoning state the second
@@ -58,6 +62,11 @@ const (
 	// across a tool round, which neither OpenAI protocol has a field for.
 	WireMessages WireAPI = "messages"
 )
+
+// WireDecisions is OpenAI's POST /decisions, the one protocol a decisions
+// profile can speak so far. Stated on the profile, with no default: vendors
+// spell these calls differently (decisionProtocols).
+const WireDecisions WireAPI = "decisions"
 
 // ReasoningControl is HOW a model's reasoning depth is expressed on the wire.
 // Models that reason differ in the knob, not just in its values: one takes a
@@ -271,6 +280,20 @@ type Embedding struct {
 	DefaultDimensions int `yaml:"default_dimensions"`
 }
 
+// Decision holds a decisions model's documented request limits, checked before
+// a request is sent. 0 means the vendor states none: the request goes out and
+// the endpoint decides. Character limits count code points.
+type Decision struct {
+	MaxQuestions int `yaml:"max_questions"`
+	// MaxOptions and MaxLevels bound one choice and one score question.
+	MaxOptions int `yaml:"max_options"`
+	MaxLevels  int `yaml:"max_levels"`
+	// MaxInputChars bounds the input, MaxTextChars every other text: a name,
+	// instructions, an option, a level label, a description.
+	MaxInputChars int `yaml:"max_input_chars"`
+	MaxTextChars  int `yaml:"max_text_chars"`
+}
+
 // Limits are the model's context and output bounds, in tokens.
 type Limits struct {
 	Context   int64 `yaml:"context"`
@@ -299,8 +322,8 @@ type Profile struct {
 	Gateway string `yaml:"gateway"`
 
 	Endpoint Endpoint `yaml:"endpoint"`
-	// WireAPI is the request protocol, for a chat profile. Defaults to
-	// chat_completions at load.
+	// WireAPI is the request protocol. Defaults to chat_completions at load on
+	// a chat profile; required on a decisions one.
 	WireAPI WireAPI `yaml:"wire_api"`
 	// WireModelID is what goes in the request body's "model" field, which is not
 	// always the ID a caller uses: behind a gateway it is the proxy's alias.
@@ -354,6 +377,7 @@ type Profile struct {
 	// signed thinking block replayed after it.
 	MidConversationSystem bool      `yaml:"mid_conversation_system"`
 	Embedding             Embedding `yaml:"embedding"`
+	Decision              Decision  `yaml:"decision"`
 
 	// Cost is the published pay-as-you-go rate, or nil when no rate has been
 	// verified for this model. Nil is not "free": pricing reports Unpriced and
@@ -512,9 +536,12 @@ func (p Profile) validate() error {
 	}
 
 	switch p.Endpoint {
-	case EndpointChat, EndpointEmbeddings:
+	case EndpointChat, EndpointEmbeddings, EndpointDecisions:
 	default:
-		return bad("endpoint %q is not %q or %q", p.Endpoint, EndpointChat, EndpointEmbeddings)
+		return bad("endpoint %q is not %q, %q or %q", p.Endpoint, EndpointChat, EndpointEmbeddings, EndpointDecisions)
+	}
+	if p.Endpoint != EndpointDecisions && p.Decision != (Decision{}) {
+		return bad("decision limits belong to a %q profile; this one is %q", EndpointDecisions, p.Endpoint)
 	}
 	if p.WireModelID == "" {
 		return bad("wire_model_id is empty; it is what goes on the wire and is not defaulted from id")
@@ -529,9 +556,12 @@ func (p Profile) validate() error {
 	}
 
 	var err error
-	if p.Endpoint == EndpointEmbeddings {
+	switch p.Endpoint {
+	case EndpointEmbeddings:
 		err = p.validateEmbeddings(bad)
-	} else {
+	case EndpointDecisions:
+		err = p.validateDecisions(bad)
+	default:
 		err = p.validateChat(bad)
 	}
 	if err != nil {
@@ -545,13 +575,14 @@ func (p Profile) validate() error {
 	return p.validateLimits()
 }
 
-// validateEmbeddings refuses chat capabilities on an embeddings profile.
+// refuseChatCapabilities refuses chat capabilities on a profile that is not
+// for chat; what names it in the message ("an embeddings").
 //
 // Such a profile is a copy-paste error, and one that would otherwise surface
 // as a confusing 400 from the wrong route. Every sampling and generation knob
 // is checked, not a sample of them, and not only the `supported` bits: a
 // guard that covers most of the set reads as complete while leaving a hole.
-func (p Profile) validateEmbeddings(bad func(string, ...any) error) error {
+func (p Profile) refuseChatCapabilities(bad func(string, ...any) error, what string) error {
 	r := p.Reasoning
 	reasoningDeclared := r.Supported || r.EnabledByDefault || r.CanBeDisabled || r.Control != "" ||
 		len(r.EffortValues) > 0 || r.DefaultEffort != "" || r.StreamField != "" || r.BudgetParam != "" || r.LeaksCloseTag ||
@@ -559,28 +590,52 @@ func (p Profile) validateEmbeddings(bad func(string, ...any) error) error {
 	t := p.Tools
 	toolsDeclared := t.Supported || t.Format != "" || len(t.ToolChoiceValues) > 0 ||
 		t.SupportsForcedChoice || t.SupportsParallel || t.RecoverInlineMarkup
-	switch {
-	case reasoningDeclared:
-		return bad("an embeddings profile must not declare reasoning")
-	case toolsDeclared:
-		return bad("an embeddings profile must not declare tools")
-	case p.Temperature.declared():
-		return bad("an embeddings profile must not declare temperature")
-	case p.TopP.declared():
-		return bad("an embeddings profile must not declare top_p")
-	case p.Vision:
-		return bad("an embeddings profile must not declare vision")
-	case p.AssistantPrefill:
-		return bad("an embeddings profile must not declare assistant_prefill")
-	case p.MidConversationSystem:
-		return bad("an embeddings profile must not declare mid_conversation_system")
-	case p.Output.JSONObject || p.Output.JSONSchema || p.Output.StrictSchema:
-		return bad("an embeddings profile must not declare structured output")
-	case p.Streaming.Supported || p.Streaming.NeedsIncludeUsage || p.Streaming.AcceptsStreamOptions || p.Streaming.BuffersToolArgs:
-		return bad("an embeddings profile must not declare streaming")
-	case p.MaxTokensParam != "":
-		return bad("an embeddings profile must not declare max_tokens_param; the route takes no output cap")
-	case p.WireAPI != "" && p.WireAPI != WireChatCompletions:
+	for _, knob := range []struct {
+		declared bool
+		name     string
+	}{
+		{reasoningDeclared, "reasoning"},
+		{toolsDeclared, "tools"},
+		{p.Temperature.declared(), "temperature"},
+		{p.TopP.declared(), "top_p"},
+		{p.Vision, "vision"},
+		{p.AssistantPrefill, "assistant_prefill"},
+		{p.MidConversationSystem, "mid_conversation_system"},
+		{p.Output != (Output{}), "structured output"},
+		{p.Streaming != (Streaming{}), "streaming"},
+		{p.MaxTokensParam != "", "max_tokens_param; the route takes no output cap"},
+	} {
+		if knob.declared {
+			return bad("%s profile must not declare %s", what, knob.name)
+		}
+	}
+	return nil
+}
+
+// validateDecisions checks a decisions profile.
+func (p Profile) validateDecisions(bad func(string, ...any) error) error {
+	if err := p.refuseChatCapabilities(bad, "a decisions"); err != nil {
+		return err
+	}
+	if p.Embedding != (Embedding{}) {
+		return bad("a decisions profile must not declare embedding settings")
+	}
+	if _, ok := decisionProtocols[p.WireAPI]; !ok {
+		return bad("a decisions profile needs wire_api, one of %v, got %q", slices.Sorted(maps.Keys(decisionProtocols)), p.WireAPI)
+	}
+	d := p.Decision
+	if min(d.MaxQuestions, d.MaxOptions, d.MaxLevels, d.MaxInputChars, d.MaxTextChars) < 0 {
+		return bad("decision limits must not be negative; leave out one the vendor does not state")
+	}
+	return nil
+}
+
+// validateEmbeddings checks an embeddings profile.
+func (p Profile) validateEmbeddings(bad func(string, ...any) error) error {
+	if err := p.refuseChatCapabilities(bad, "an embeddings"); err != nil {
+		return err
+	}
+	if p.WireAPI != "" && p.WireAPI != WireChatCompletions {
 		return bad("an embeddings profile must not declare wire_api; it names a chat protocol")
 	}
 	// Required, not optional. A caller sizes a vector column and an index to

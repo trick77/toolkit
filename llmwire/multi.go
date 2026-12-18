@@ -234,3 +234,11 @@ func (c *Client) routedEmbed(ctx context.Context, req EmbedRequest) (*EmbedRespo
 	}
 	return sub.Embed(ctx, req)
 }
+
+func (c *Client) routedDecide(ctx context.Context, req DecideRequest) (*DecideResponse, []Warning, error) {
+	sub, err := c.ForModel(req.Model)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sub.Decide(ctx, req)
+}

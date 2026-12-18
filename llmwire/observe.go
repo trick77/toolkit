@@ -23,12 +23,13 @@ const maxLoggedError = 300
 
 // callSummary is what one finished call amounts to, whichever route ran it.
 type callSummary struct {
-	kind  string // chat, chat_stream, embed
+	kind  string // chat, chat_stream, embed, decide
 	model string
-	// Request side, from the plan (what went on the wire), nil for embed.
+	// Request side, from the plan (what went on the wire), nil for embed and
+	// decide.
 	plan *wirePlan
-	// inputs is the embed input count.
-	inputs int
+	// inputs is the embed input count, questions the decide question count.
+	inputs, questions int
 
 	content, reasoning int // lengths in bytes
 	toolCalls          int
@@ -82,9 +83,12 @@ func (c *Client) logCall(s callSummary) {
 			attrs = append(attrs, "extra_body_keys", strings.Join(sortedKeys(req.ExtraBody), ","))
 		}
 	}
-	if s.kind == "embed" {
+	switch s.kind {
+	case "embed":
 		attrs = append(attrs, "inputs", s.inputs)
-	} else {
+	case "decide":
+		attrs = append(attrs, "questions", s.questions)
+	default:
 		attrs = append(attrs, "finish_reason", s.finishReason,
 			"content_chars", s.content, "reasoning_chars", s.reasoning, "tool_calls", s.toolCalls)
 	}
