@@ -86,10 +86,10 @@ func cutComment(line string) string {
 }
 
 // readLine returns the next line without its terminator: LF, CRLF or, from old spreadsheet exports, CR alone (CRLF
-// yields an empty line more; inside quotes a CR is data). ok is false for a line over maxLine, which is consumed.
+// yields an empty line more; a CR before a closing quote and a comma is data). ok is false for a line over maxLine, which is consumed.
 func readLine(r *bufio.Reader) (line string, ok bool, err error) {
 	var b []byte
-	tooLong, quoted := false, false
+	tooLong := false
 	for {
 		c, err := r.ReadByte()
 		if err == io.EOF && len(b) > 0 { // the last line has no terminator
@@ -98,15 +98,21 @@ func readLine(r *bufio.Reader) (line string, ok bool, err error) {
 		switch {
 		case err != nil:
 			return "", false, err
-		case c == '\n' || c == '\r' && !quoted:
+		case c == '\n' || c == '\r' && !closesQuote(r):
 			return string(b), !tooLong, nil
 		case len(b) == maxLine:
 			tooLong = true
 		default:
-			quoted = quoted != (c == '"')
 			b = append(b, c)
 		}
 	}
+}
+
+// closesQuote reports whether a closing quote and a comma come next. Not by counting quotes: one stray quote would join
+// all lines after it.
+func closesQuote(r *bufio.Reader) bool {
+	next, _ := r.Peek(2)
+	return string(next) == `",`
 }
 
 // parseEntry reads "prefix,country,region,city,postal" (RFC 8805 §2.1.1). The prefix may be a bare address (a host
