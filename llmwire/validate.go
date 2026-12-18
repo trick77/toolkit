@@ -192,7 +192,7 @@ func (c *Client) plan(req ChatRequest, stream bool) (*wirePlan, []Warning, error
 		return nil, nil, &UnsupportedError{
 			Model:   p.ID,
 			Feature: "chat",
-			Reason:  fmt.Sprintf("this is an %s model and cannot take a chat request", p.Endpoint),
+			Reason:  fmt.Sprintf("this model serves %s and cannot take a chat request", p.Endpoint),
 		}
 	}
 	if stream && !p.Streaming.Supported {

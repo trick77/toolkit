@@ -29,6 +29,8 @@ downgrade. Fully resolved at load: no call-site defaults.
   the history (system, tools, an earlier turn) sends it without ResponseItems:
   claude-fable-5-2 refuses a signed block replayed after an edit. Read the head comment of
   `responses.go`, `messages.go`, `stream.go` before touching them.
+- Decisions: a missing answer must not read as probability 0 → pointers on `Answer`,
+  any mismatch refuses the reply. Errors give positions only (logged).
 
 ## Transport
 

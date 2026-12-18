@@ -1,8 +1,8 @@
 # llmwire
 
 A dependency-light Go library for talking to **OpenAI-compatible** inference
-endpoints, and to Claude over Anthropic's own protocol — chat, tools, vision and
-embeddings — with each model's quirks kept as data rather than scattered through
+endpoints, and to Claude over Anthropic's own protocol — chat, tools, vision,
+embeddings and typed decisions — with each model's quirks kept as data rather than scattered through
 call sites. It is an adapter over model dialects, not over vendors: one request
 contract, and the per-model bends, the wire protocol included, live in
 `profiles.yaml`.
@@ -210,10 +210,46 @@ for code that calls `FromEnvModels`). Assert `srv.Last().Reasoning()` against
 `llmwiretest.MinimalSent` and `srv.Last().MaxTokens()` against
 `n + llmwiretest.MinimalOverhead`: intent, not a vendor's spelling.
 
+## Decisions
+
+`Decide` asks typed questions about one input and gets numbers back instead of
+text, for a threshold, a route or a ranking:
+
+```go
+resp, warnings, err := client.Decide(ctx, llmwire.DecideRequest{
+    Model: "gpt-6-luna",
+    Input: "Export fails in Safari but works in Chrome.",
+    Questions: []llmwire.Question{
+        llmwire.PredicateQuestion("is_bug", "Does the message report a defect?"),
+        llmwire.ChoiceQuestion("team", "Who should handle it?",
+            llmwire.Option{Value: "web", Description: "Browser and UI."},
+            llmwire.Option{Value: "billing"}),
+        llmwire.ScoreQuestion("severity", "How severe is it?", // lowest level first
+            llmwire.Level{Label: "Cosmetic"},
+            llmwire.Level{Label: "Workaround available"},
+            llmwire.Level{Label: "Fully blocked"}),
+    },
+})
+if err != nil {
+    return err
+}
+if a := resp.Answers[0]; !a.Refused && *a.Probability > 0.8 {
+    // ...
+}
+```
+
+Answers come in the order of the questions. `Score` is the probability-weighted
+average of the level indexes, so 1.1 lies just above the second level. The
+figures are pointers: the model can refuse one question (`Refused`) and answer
+the rest, and a refusal must not read as a probability of 0. A reply with a
+missing, extra, misnamed or wrong-kind answer is `ErrResponseShape`, never a
+partial result. The documented limits (400 questions, 255 options, 10 levels)
+are checked before sending. `gpt-6-luna` is documented, not measured.
+
 ## Scope
 
-Three wire protocols: OpenAI's `/chat/completions` and `/embeddings`, plus
-`/responses` for a model whose profile says `wire_api: responses`, and
+OpenAI's `/embeddings` and `/decisions`, and three chat protocols: OpenAI's
+`/chat/completions`, `/responses` for a model whose profile says `wire_api: responses`, and
 Anthropic's `/messages` for `wire_api: messages`. That is a profile fact, fixed
 at load: one model, one protocol, and `Chat`/`ChatStream` look the same
 whichever it is. `/responses` exists for gpt-6.1-sol and gpt-6.2-sol, which

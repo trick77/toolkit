@@ -111,6 +111,10 @@ var evalRates = map[string]evalRate{
 	// Skill reference 2026-11-03: the dearest input lane is the one-hour
 	// cache write at 16.00 (base input 8.00); output 40.00.
 	"claude-fable-5-2": {16.00, 40.00},
+	// Pricing page 2026-12-18, the long-context row: 30-minute cache write 0.25
+	// is the dearest input lane. The decisions endpoint charges no output; the
+	// page's 0.75 for the model's others is kept as the over-bound.
+	"gpt-6-luna": {0.25, 0.75},
 }
 
 // meter accumulates spend across the whole run. Shared by every probe, because

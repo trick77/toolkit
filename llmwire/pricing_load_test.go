@@ -423,6 +423,8 @@ func TestDefault_ShippedRatesMatchTheVendorPages(t *testing.T) {
 		// (Fable); cache_write is the 5-minute lane.
 		{id: "claude-opus-5-5", input: 4_000_000_000, cacheRead: 200_000_000, cacheWrite: 5_000_000_000, out: 20_000_000_000, hasOutput: true},
 		{id: "claude-fable-5-2", input: 8_000_000_000, cacheRead: 200_000_000, cacheWrite: 10_000_000_000, out: 40_000_000_000, hasOutput: true},
+		// The decisions endpoint: the guide says output is not charged.
+		{id: "gpt-6-luna", input: 100_000_000, cacheRead: 10_000_000, cacheWrite: 125_000_000, out: 0, hasOutput: true},
 		{id: "text-embedding-3-small", input: 20_000_000},
 		{id: "text-embedding-3-large", input: 130_000_000},
 	} {

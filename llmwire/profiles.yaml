@@ -689,6 +689,58 @@ profiles:
     notes: Same request limits as the -small model.
 
   # ---------------------------------------------------------------------------
+  # OpenAI decisions: typed questions answered with probabilities
+  # (Client.Decide). NOTHING here is measured, every bit is the Decisions guide
+  # and the API reference, read 2026-12-18. The eval is TestProbe_Decide*.
+  #
+  # gpt-6-luna also serves chat. This entry is its decisions endpoint only and
+  # claims nothing about chat; a chat entry would need an id of its own, the
+  # wire_model_id may repeat.
+  # ---------------------------------------------------------------------------
+  - id: gpt-6-luna
+    display_name: GPT-6 Luna
+    endpoint: decisions
+    wire_api: decisions
+    wire_model_id: gpt-6-luna
+    provider: openai
+    verified: source-derived
+    # Reference: "Ask 1-400 questions about the input", "Provide between 2 and
+    # 255 choices", levels 2 to 10 items, maxLength 10485760 on input and
+    # 1048576 on every other text.
+    decision:
+      max_questions: 400
+      max_options: 255
+      max_levels: 10
+      max_input_chars: 10485760
+      max_text_chars: 1048576
+    # limits ABSENT: the model page gives a context for the model, neither the
+    # guide nor the reference gives one for this endpoint.
+    #
+    # Guide, "Pricing and availability": "uncached input costs $0.10 per 1M
+    # tokens", "Cache-read and cache-write rates match the standard gpt-6-luna
+    # prompt caching rates", "Output tokens are not charged", "long-context
+    # input pricing multipliers apply". Pricing page, standard tier: 0.10
+    # input, 0.01 cached, 0.125 30-minute write; over 272,000 input tokens
+    # 0.20 / 0.02 / 0.25. The page's 0.50 output is the other endpoints'.
+    # Reads and writes sit inside input_tokens (guide), as on gpt-6.2-sol.
+    # Not modelled: the 10% regional uplift, a route llmwire does not choose.
+    cost:
+      input: 0.10
+      cache_read: 0.01
+      cache_write: 0.125
+      output: 0
+      tiers:
+        - name: long-context
+          min_input_tokens: 272001
+          multiplier_permille: 2000
+      source_url: https://developers.openai.com/api/docs/guides/decisions
+      verified_on: 2026-12-18
+    notes: >-
+      Not measured. Any single question can be refused while the others are
+      answered. Shared input over 1024 tokens is cached unasked; the questions
+      are outside the cached prefix.
+
+  # ---------------------------------------------------------------------------
   # OpenAI chat. Onboarded as the model behind a LiteLLM gateway route
   # (LLMWIRE_LITELLM_MODELS); nothing here was probed against api.openai.com,
   # every bit is the model page and the API reference, dated below.
