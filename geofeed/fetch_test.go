@@ -68,6 +68,15 @@ func TestFetch(t *testing.T) {
 	})
 	body("/cut.csv.gz", gz[:len(gz)-9])
 	body("/plain.csv.gz", []byte(entry))
+	body("/blob/1", gz)
+	mux.HandleFunc("/moved.csv.gz", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/blob/1", http.StatusFound)
+	})
+	body("/comment-per-line.csv", []byte("10.0.0.0/24,DE # office\n"))
+	body("/old-mac.csv", []byte("# my feed\r"+strings.Repeat("10.0.0.0/24,DE,,,\r", 100)))
+	body("/page-with-address", []byte("<html><body>\nYour IP:\n203.0.113.5\n</body></html>"))
+	body("/feed-in-page", []byte("<html><pre>\n10.0.0.0/24,DE\n</pre></html>"))
+	body("/blocked.json", []byte(`{"error":"country_blocked","message":"not available in your country","ip":"1.2.3.4"}`))
 	body("/limit.csv", []byte(big[:maxBytes]))
 	body("/big.csv", []byte(big))
 	body("/big.csv.gz", bigGz)
@@ -105,7 +114,13 @@ func TestFetch(t *testing.T) {
 		{path: "/feed.csv.GZ", want: entry},
 		{path: "/labelled.csv.gz", want: entry},
 		{path: "/cut.csv.gz", says: "unexpected EOF"},
-		{path: "/plain.csv.gz", says: "invalid header"},
+		{path: "/plain.csv.gz", want: entry},
+		{path: "/moved.csv.gz", want: entry},
+		{path: "/comment-per-line.csv", want: "10.0.0.0/24,DE # office\n"},
+		{path: "/old-mac.csv", want: "# my feed\r" + strings.Repeat("10.0.0.0/24,DE,,,\r", 100)},
+		{path: "/page-with-address", says: "no geofeed file"},
+		{path: "/feed-in-page", want: "<html><pre>\n10.0.0.0/24,DE\n</pre></html>"},
+		{path: "/blocked.json", says: "no geofeed file"},
 		{path: "/limit.csv", want: big[:maxBytes]},
 		{path: "/big.csv", says: "larger than"},
 		{path: "/big.csv.gz", says: "larger than"},
@@ -199,15 +214,29 @@ func TestCheckURL(t *testing.T) {
 	}
 }
 
-func TestIsFeedFile(t *testing.T) {
-	for body, want := range map[string]bool{"": true, "# x\n": true, ",,,,\n": true, "\ufeff\"1.2.3.0/24,DE\"\n": true,
-		"Bloco;Pa\xeds\r\n209.61.35.0/24;Brasil\r\n": true, "2a07:54c1:4900::/48;NL,\n": true, "prefix,country_code\n": true,
-		`[{"prefix":"1.2.3.0/24"}]`: true, "\"# ip\",\"country\"\n": true,
-		"404 page not found\n": false, "Access denied, sorry": false, `{"error":"not found"}`: false, "Warning: x at 10:30:15": false,
-		"1.2.3.4 is blocked": false, "Error in DB::query": false, "2a14::/29;NL\n": true, "1.2.3.0 - 1.2.3.255,GB\n": true,
-		"\ufeff \n\ufeff<!DOCTYPE html>1.2.3.4": false, "<Error/>": false, "Notice: x 1.2.3.4\n<html>": false,
-		"\xff\xfe<\x00h\x00": false, "PK\x03\x04\x00": false, "%PDF-1.7": false} {
-		if got := isFeedFile([]byte(body)); got != want {
+// Wrongly empty costs a caller a live feed, wrongly not empty only time: in doubt false.
+func TestIsEmptyFeed(t *testing.T) {
+	for body, want := range map[string]bool{
+		"": true, "# x\n": true, "# x\r# y\r": true, ",,,,\r\n": true, "prefix,country_code\n": true,
+		"\ufeff\"prefix\";\"Country Code\"\r\n\r\n": true, "# 1.2.3.0/24,DE\n": true, "ip_prefix,alpha2code,region\n# x\n": true,
+		"404 page not found\n": false, "Access denied, your country is not allowed": false, "country": false,
+		`{"error":"not found"}`: false, `{"error":"x","message":"not in your country","code":403}`: false,
+		"1.2.3.4 is blocked": false, "Your IP 1.2.3.4, is blocked": false, "2a01:4f8::1 is blocked": false,
+		"prefix;country\n1.2.3.0/24;NL\n": false, "1.2.3.0 - 1.2.3.255,GB\n": false, `[{"prefix":"1.2.3.0/24"}]`: false,
+		"# x\n" + strings.Repeat("x", maxLine+1): false, "PK\x03\x04\x00": false, "%PDF-1.7": false,
+	} {
+		if got := isEmptyFeed([]byte(body)); got != want {
+			t.Errorf("%q: %v", body, got)
+		}
+	}
+}
+
+func TestIsMarkup(t *testing.T) {
+	for body, want := range map[string]bool{
+		"\ufeff \n\ufeff<!DOCTYPE html>1.2.3.4": true, "<Error/>": true, "Notice: x 1.2.3.4\n<HTML>": true,
+		"": false, entry: false, "# <feed>\n" + entry: false,
+	} {
+		if got := isMarkup([]byte(body)); got != want {
 			t.Errorf("%q: %v", body, got)
 		}
 	}

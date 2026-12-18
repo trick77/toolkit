@@ -1,6 +1,7 @@
 package geofeed
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -11,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -72,13 +72,14 @@ func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !hasEntry(b) {
-		if !isFeedFile(b) {
-			return nil, errNoFeed
-		}
+	switch {
+	case hasEntry(b):
+		return b, nil
+	case isEmptyFeed(b):
 		return nil, ErrEmpty
+	default:
+		return nil, errNoFeed
 	}
-	return b, nil
 }
 
 // checkURL refuses what a geofeed URL must not be: anything but https, another port than 443, credentials.
@@ -115,10 +116,12 @@ var guardedTransport = &http.Transport{
 }
 
 func readBody(resp *http.Response) ([]byte, error) {
-	var body io.Reader = resp.Body
-	// Uncompressed: the server labelled the .gz file Content-Encoding: gzip and the transport has unpacked it already.
-	if !resp.Uncompressed && strings.HasSuffix(strings.ToLower(resp.Request.URL.Path), ".gz") {
-		gz, err := gzip.NewReader(resp.Body)
+	raw := bufio.NewReader(resp.Body)
+	var body io.Reader = raw
+	// By content, not by name: a .gz URL may redirect to one without the suffix, and the transport has unpacked a file
+	// the server labelled Content-Encoding: gzip. A short body leaves its error to ReadAll.
+	if magic, _ := raw.Peek(2); string(magic) == "\x1f\x8b" {
+		gz, err := gzip.NewReader(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -135,34 +138,57 @@ func readBody(resp *http.Response) ([]byte, error) {
 	return b, nil
 }
 
+// hasEntry reports whether b holds geofeed entries. Some operators publish theirs inside an HTML page; there an entry
+// must have a country, as a challenge page may print the client's address on a line of its own.
 func hasEntry(b []byte) bool {
-	for range Parse(bytes.NewReader(b)) {
-		return true
+	markup := isMarkup(b)
+	for e := range Parse(bytes.NewReader(b)) {
+		if !markup || e.Country != "" {
+			return true
+		}
 	}
 	return false
 }
 
-// addressText is an address as a field of a list: an error text may name the client's ("1.2.3.4 is blocked"), a time
-// (10:30:15) or a PHP class (DB::query).
-var addressText = regexp.MustCompile(`(?i)\b\d{1,3}(\.\d{1,3}){3}("?[,;]|/\d|\s*-\s*\d)|` +
-	`\b[0-9a-f]{1,4}(:[0-9a-f]{1,4})+::|\b[0-9a-f]{1,4}::/\d|\b([0-9a-f]{1,4}:){7}`)
+// isMarkup tells an HTML or XML page. By content: servers send feeds as text/html too.
+func isMarkup(b []byte) bool {
+	lower := bytes.ToLower(bytes.TrimLeft(b, "\ufeff \t\r\n"))
+	return bytes.HasPrefix(lower, []byte("<")) || bytes.Contains(lower, []byte("<html")) ||
+		bytes.Contains(lower, []byte("<!doctype"))
+}
 
-// isFeedFile tells a feed file without an entry from what else comes as 200: a challenge page, a login form, "Not
-// Found" as text or JSON, a spreadsheet. It is one when it holds nothing but comments and delimiters, names an
-// address (another format) or starts with a header line. By content: servers send feeds as text/html too.
-func isFeedFile(b []byte) bool {
-	b = bytes.TrimLeft(b, "\ufeff \t\r\n")
-	lower := bytes.ToLower(b)
-	if bytes.HasPrefix(b, []byte("<")) || bytes.Contains(lower, []byte("<html")) || bytes.Contains(lower, []byte("<!doctype")) ||
-		!strings.HasPrefix(http.DetectContentType(b), "text/plain") {
-		return false
-	}
-	for line := range bytes.Lines(lower) {
-		line = bytes.Trim(line, "\ufeff\",; \t\r\n")
-		if len(line) == 0 || line[0] == '#' {
+// isEmptyFeed reports whether a file without an entry is a feed that states nothing: comments, delimiters and at most
+// a header line. Any other text may be an error sent as 200 ("1.2.3.4, your country is blocked") or a format Parse
+// cannot read, and neither says that the feed is empty.
+func isEmptyFeed(b []byte) bool {
+	r := bufio.NewReader(bytes.NewReader(b))
+	for first := true; ; {
+		line, ok, err := readLine(r)
+		if err != nil {
+			return true
+		}
+		line = strings.Trim(cutComment(line), "\ufeff\",; \t")
+		if ok && line == "" {
 			continue
 		}
-		return bytes.Contains(line, []byte("country")) && bytes.ContainsAny(line, ",;") || addressText.Match(lower)
+		if !ok || !first || !isHeader(line) {
+			return false
+		}
+		first = false
 	}
-	return true
+}
+
+// isHeader reports whether a line names the country column, the one field every feed has besides the prefix.
+func isHeader(line string) bool {
+	fields := strings.FieldsFunc(strings.ToLower(line), func(r rune) bool { return r == ',' || r == ';' })
+	if len(fields) < 2 {
+		return false
+	}
+	for _, f := range fields {
+		switch strings.NewReplacer(" ", "", "_", "", "-", "", `"`, "").Replace(f) {
+		case "country", "countrycode", "alpha2code":
+			return true
+		}
+	}
+	return false
 }
