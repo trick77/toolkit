@@ -1,0 +1,144 @@
+package geofeed
+
+import (
+	"bufio"
+	"encoding/csv"
+	"io"
+	"iter"
+	"net/netip"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Line and field caps in bytes: a geofeed line is a prefix and four short location fields.
+const (
+	maxLine  = 1024
+	maxField = 256
+)
+
+// Parse yields the usable entries of a feed in file order and skips every other line. Of lines with the same prefix
+// the first counts. A read error ends the sequence.
+func Parse(r io.Reader) iter.Seq[Entry] {
+	return func(yield func(Entry) bool) {
+		br := bufio.NewReaderSize(r, 64<<10)
+		seen := map[netip.Prefix]struct{}{}
+		for {
+			line, ok, err := readLine(br)
+			if err != nil {
+				return
+			}
+			if !ok {
+				continue
+			}
+			line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+			if line == "" || line[0] == '#' {
+				continue
+			}
+			e, ok := parseEntry(line)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[e.Prefix]; dup {
+				continue
+			}
+			seen[e.Prefix] = struct{}{}
+			if !yield(e) {
+				return
+			}
+		}
+	}
+}
+
+// readLine returns the next line without its terminator; ok is false for one over maxLine, which is consumed.
+func readLine(r *bufio.Reader) (line string, ok bool, err error) {
+	var b []byte
+	tooLong := false
+	for {
+		chunk, more, err := r.ReadLine()
+		if err != nil {
+			return "", false, err
+		}
+		if !tooLong {
+			b = append(b, chunk...)
+			tooLong = len(b) > maxLine
+		}
+		if !more {
+			return string(b), !tooLong, nil
+		}
+	}
+}
+
+// parseEntry reads "prefix,country,region,city,postal" (RFC 8805 §2.1.1). The prefix may be a bare address (a host
+// route) and has its host bits cleared; country is two letters or empty; extra fields are ignored. The line is CSV
+// (RFC 4180, as §2.1.1 says): a quoted field may hold a comma ("Washington, D.C.").
+func parseEntry(line string) (Entry, bool) {
+	var fields []string
+	if strings.Contains(line, `"`) {
+		r := csv.NewReader(strings.NewReader(line))
+		r.FieldsPerRecord, r.LazyQuotes, r.TrimLeadingSpace = -1, true, true
+		var err error
+		if fields, err = r.Read(); err != nil {
+			return Entry{}, false
+		}
+	} else { // nearly every line: a csv.Reader allocates 4 KB, and a large feed has 300,000 lines
+		fields = strings.Split(line, ",")
+	}
+	for i := range fields {
+		fields[i] = strings.TrimSpace(clean(fields[i]))
+		if len(fields[i]) > maxField {
+			return Entry{}, false
+		}
+	}
+	p, ok := parsePrefix(fields[0])
+	if !ok {
+		return Entry{}, false
+	}
+	field := func(i int) string {
+		if i < len(fields) {
+			return fields[i]
+		}
+		return ""
+	}
+	cc := strings.ToUpper(field(1))
+	if cc != "" && (len(cc) != 2 || !isLetter(cc[0]) || !isLetter(cc[1])) {
+		return Entry{}, false
+	}
+	return Entry{Prefix: p, Country: cc, Region: field(2), City: field(3), Postal: field(4)}, true
+}
+
+func isLetter(c byte) bool { return c >= 'A' && c <= 'Z' }
+
+// parsePrefix refuses zones and IPv4-mapped IPv6: neither is a block anyone routes.
+func parsePrefix(s string) (netip.Prefix, bool) {
+	var p netip.Prefix
+	if strings.Contains(s, "/") {
+		var err error
+		if p, err = netip.ParsePrefix(s); err != nil {
+			return netip.Prefix{}, false
+		}
+	} else {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, false
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	return p.Masked(), !p.Addr().Is4In6()
+}
+
+// clean drops invalid UTF-8 and the characters that show nothing or, the bidi controls, reorder the text of the page
+// around them. Whitespace controls become a space, so words stay apart.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f':
+			return ' '
+		case unicode.IsControl(r), r == utf8.RuneError, unicode.Is(unicode.Co, r), unicode.Is(unicode.Bidi_Control, r):
+			return -1
+		case r == '\u200b', r == '\ufeff', r == '\u00ad', r == '\u2060': // zero-width space, BOM, soft hyphen, word joiner
+			return -1
+		}
+		return r
+	}, s)
+}
