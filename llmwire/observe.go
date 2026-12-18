@@ -71,6 +71,9 @@ func (c *Client) logCall(s callSummary) {
 		if r := reasoningLabel(req.Reasoning); r != "" {
 			attrs = append(attrs, "reasoning", r)
 		}
+		if pl.reasoningSummary {
+			attrs = append(attrs, "reasoning_summary", "auto")
+		}
 		// The marks sent, not the intent asked: CacheSystem with no system
 		// text sends none.
 		switch {

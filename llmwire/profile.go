@@ -132,9 +132,10 @@ type Reasoning struct {
 	// means the vendor does not say.
 	DefaultEffort string `yaml:"default_effort"`
 	// StreamField names the delta field reasoning arrives on: "reasoning_content"
-	// on every model measured so far, "reasoning" on some servers. Recorded,
-	// not read: the parser takes both spellings (stream.go, reasoningSpelling),
-	// so no default is applied either, and empty means nobody looked.
+	// on every model measured so far, "reasoning" on some servers. The parser
+	// does not read it: it takes both spellings (stream.go, reasoningSpelling).
+	// No default is applied, and empty means nobody saw any, which is what
+	// ChatRequest.ShowReasoning warns about on Chat Completions.
 	StreamField string `yaml:"stream_field"`
 	// BudgetParam is the wire key a token budget is sent under, and is required
 	// when Control is ControlBudget. There is no default because the vendors

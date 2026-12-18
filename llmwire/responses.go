@@ -34,6 +34,11 @@ import (
 //     {type,id,summary,encrypted_content} (no `content`), a call as
 //     {type,id,call_id,name,arguments} (no `status`, `namespace`). That is the
 //     exact shape round two sent.
+//   - A readable summary of the reasoning comes only when asked for
+//     (ChatRequest.ShowReasoning → reasoning.summary "auto"). NOT measured.
+//     Its parts are separate blocks of text with nothing between them on the
+//     wire, so they are joined with a blank line, streamed and assembled
+//     alike. The item replays with its summary as it came.
 //
 // TOOLS
 //
@@ -124,7 +129,7 @@ func renderResponsesBody(pl *wirePlan) ([]byte, error) {
 		body["include"] = []string{"reasoning.encrypted_content"}
 	}
 	putSampling(body, pl)
-	renderResponsesReasoning(body, req.Reasoning)
+	renderResponsesReasoning(body, req.Reasoning, pl.reasoningSummary)
 	if len(req.Tools) > 0 {
 		body["tools"] = renderResponsesTools(req.Tools)
 	}
@@ -269,14 +274,22 @@ func renderTextFormat(f ResponseFormat) any {
 	}
 }
 
-// renderResponsesReasoning writes reasoning.effort. The loader allows only the
-// effort control on this protocol, so the knob is a level or the off switch.
-func renderResponsesReasoning(body map[string]any, want ReasoningRequest) {
+// renderResponsesReasoning writes reasoning.effort and reasoning.summary, and
+// no object where neither is asked for. The loader allows only the effort
+// control on this protocol, so the knob is a level or the off switch.
+func renderResponsesReasoning(body map[string]any, want ReasoningRequest, summary bool) {
+	reasoning := map[string]any{}
 	switch w := want.(type) {
 	case reasoningOff:
-		body["reasoning"] = map[string]any{"effort": "none"}
+		reasoning["effort"] = "none"
 	case reasoningEffort:
-		body["reasoning"] = map[string]any{"effort": w.level}
+		reasoning["effort"] = w.level
+	}
+	if summary {
+		reasoning["summary"] = "auto"
+	}
+	if len(reasoning) > 0 {
+		body["reasoning"] = reasoning
 	}
 }
 
@@ -354,7 +367,8 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	}
 
 	t := turn{model: w.Model, usage: parseUsage(w.Usage)}
-	var content, reasoning strings.Builder
+	var content strings.Builder
+	var summaries []string
 	// unreplayable records a reasoning item that cannot go back. Its calls
 	// must not go back alone either: a function_call without its reasoning
 	// item is what the API documents as refused ("Item 'fc_…' of type
@@ -367,7 +381,7 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 		}
 		switch it.Type {
 		case "reasoning":
-			reasoning.WriteString(summaryText(it.Summary))
+			summaries = append(summaries, summaryParts(it.Summary)...)
 		case "function_call":
 			t.calls = append(t.calls, ToolCall{ID: it.CallID, Type: "function", Name: it.Name,
 				Arguments: argumentsText(it.Arguments)})
@@ -386,7 +400,7 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 		// the reasoning is lost either way, and nothing contradicts itself.
 		t.items = nil
 	}
-	t.content, t.reasoning = content.String(), reasoning.String()
+	t.content, t.reasoning = content.String(), strings.Join(summaries, summaryBreak)
 
 	switch w.Status {
 	case "completed":
@@ -420,20 +434,25 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	return t, nil
 }
 
-// summaryText joins a reasoning item's readable summary, which is empty unless
-// a summary was asked for (none is).
-func summaryText(raw json.RawMessage) string {
+// summaryBreak separates the parts of a reasoning summary (head comment).
+const summaryBreak = "\n\n"
+
+// summaryParts lists the texts of a reasoning item's readable summary: none
+// unless ChatRequest.ShowReasoning asked for one, and not always then.
+func summaryParts(raw json.RawMessage) []string {
 	var parts []struct {
 		Text string `json:"text"`
 	}
 	if json.Unmarshal(raw, &parts) != nil {
-		return ""
+		return nil
 	}
-	var b strings.Builder
+	var out []string
 	for _, p := range parts {
-		b.WriteString(p.Text)
+		if p.Text != "" {
+			out = append(out, p.Text)
+		}
 	}
-	return b.String()
+	return out
 }
 
 // messageText is an assistant message item's text: its output_text parts and
@@ -528,12 +547,14 @@ func decodeItem(i int, raw json.RawMessage) (itemHead, error) {
 // responsesEvent is one `data:` frame of a Responses stream. Only what the
 // reader dispatches on; the rest stays in the raw frame.
 type responsesEvent struct {
-	Type        string          `json:"type"`
-	OutputIndex int             `json:"output_index"`
-	Delta       string          `json:"delta"`
-	Arguments   json.RawMessage `json:"arguments"`
-	Item        wireOutputItem  `json:"item"`
-	Response    json.RawMessage `json:"response"`
+	Type        string `json:"type"`
+	OutputIndex int    `json:"output_index"`
+	// SummaryIndex is the part of a reasoning item's summary a delta is for.
+	SummaryIndex int             `json:"summary_index"`
+	Delta        string          `json:"delta"`
+	Arguments    json.RawMessage `json:"arguments"`
+	Item         wireOutputItem  `json:"item"`
+	Response     json.RawMessage `json:"response"`
 	// Error is the gateway's {"error":…} frame inside a 200.
 	Error json.RawMessage `json:"error"`
 }
@@ -554,9 +575,12 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		gotDeltas = map[int]bool{}
 		// partial is the calls as the deltas built them, returned only when
 		// the stream ends without its completed event.
-		partial   []*callAcc
-		completed bool
-		frameErr  error
+		partial []*callAcc
+		// summaryPart is the output item and summary index of the last
+		// summary delta.
+		summaryPart [2]int
+		completed   bool
+		frameErr    error
 	)
 
 	lines := newSSELines(body, &res)
@@ -589,8 +613,16 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			}
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 			if ev.Delta != "" {
-				reasoning.WriteString(ev.Delta)
-				emit(streamEvent{kind: evReasoning, text: ev.Delta})
+				text := ev.Delta
+				if ev.Type == "response.reasoning_summary_text.delta" {
+					part := [2]int{ev.OutputIndex, ev.SummaryIndex}
+					if reasoning.Len() > 0 && part != summaryPart {
+						text = summaryBreak + text
+					}
+					summaryPart = part
+				}
+				reasoning.WriteString(text)
+				emit(streamEvent{kind: evReasoning, text: text})
 			}
 		case "response.output_item.added":
 			if ev.Item.Type != "function_call" {
