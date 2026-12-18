@@ -123,6 +123,20 @@ profiles:
       source_url: https://llmwiretest.invalid/pricing
       verified_on: 2026-01-01
 
+  - id: llmwiretest-decide
+    display_name: llmwiretest Decide
+    endpoint: decisions
+    wire_api: decisions
+    provider: llmwiretest
+    verified: source-derived
+    cost:
+      input: 1
+      cache_read: 0.1
+      cache_write: 0
+      output: 0
+      source_url: https://llmwiretest.invalid/pricing
+      verified_on: 2026-01-01
+
   - id: llmwiretest-embed
     display_name: llmwiretest Embed
     endpoint: embeddings

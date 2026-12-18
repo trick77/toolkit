@@ -3,7 +3,7 @@
 // the wire, or what it costs.
 //
 // It has two parts: a registry holding synthetic profiles (ChatModel,
-// EmbedModel), and Server, an httptest fake of the OpenAI-compatible routes
+// EmbedModel, DecideModel), and Server, an httptest fake of the OpenAI-compatible routes
 // that records every request. A test builds its client on both and asserts on
 // intent:
 //
@@ -18,6 +18,9 @@
 //	// resp.ReasoningSent and srv.Last().Reasoning() are llmwiretest.MinimalSent;
 //	// srv.Last().MaxTokens() is n + llmwiretest.MinimalOverhead.
 //
+// SetReply and SetAnswer script what comes back, SetError and Hold the calls
+// that fail or hang.
+//
 // Code that builds its client with llmwire.FromEnv or FromEnvModels passes
 // Config{Registry: llmwiretest.Registry(), Lookup: srv.Lookup} instead.
 package llmwiretest
@@ -28,8 +31,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +65,9 @@ const (
 	BudgetModel = "llmwiretest-budget"
 	// EmbedModel returns EmbedDimensions-long vectors.
 	EmbedModel = "llmwiretest-embed"
+	// DecideModel answers typed questions (Client.Decide), see SetAnswer. It
+	// has no limits on their number.
+	DecideModel = "llmwiretest-decide"
 
 	// MinimalSent, BalancedSent and DeepSent are ChatModel's ReasoningSent
 	// for ReasoningMinimal, ReasoningBalanced and ReasoningDeep; the Overhead
@@ -165,22 +173,38 @@ func (r Request) Reasoning() string {
 }
 
 // Server is a fake endpoint: /chat/completions, /responses and /messages
-// (plain and streamed), /embeddings and /models. Every request is recorded.
+// (plain and streamed), /embeddings, /decisions and /models. Every request is
+// recorded.
 type Server struct {
 	*httptest.Server
 
 	mu       sync.Mutex
 	requests []Request
 	reply    string
+	answers  map[string]Answer
+	status   int
+	code     string
+	held     []*hold
 }
 
 // NewServer starts a fake, closed when the test ends.
 func NewServer(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{reply: Reply}
+	s := &Server{reply: Reply, answers: map[string]Answer{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// Close releases every Hold, then shuts the fake down: httptest's own Close
+// waits for the requests under way, a held one included. Safe to call twice.
+func (s *Server) Close() {
+	s.mu.Lock()
+	for _, h := range s.held {
+		h.letGo()
+	}
+	s.mu.Unlock()
+	s.Server.Close()
 }
 
 // SetReply sets the content later chat calls answer with.
@@ -240,8 +264,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
-	reply := s.reply
+	reply, answers, status, code := s.reply, maps.Clone(s.answers), s.status, s.code
+	held := slices.Clone(s.held)
 	s.mu.Unlock()
+
+	for _, h := range held {
+		if !h.wait(r) {
+			return
+		}
+	}
+	if status != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "llmwiretest error", "code": code}})
+		return
+	}
 
 	switch {
 	case strings.HasSuffix(req.Path, "/chat/completions"):
@@ -252,10 +289,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		messages(w, req, reply)
 	case strings.HasSuffix(req.Path, "/embeddings"):
 		embeddings(w, req)
+	case strings.HasSuffix(req.Path, "/decisions"):
+		decisions(w, req, answers)
 	case strings.HasSuffix(req.Path, "/models"):
 		writeJSON(w, map[string]any{"object": "list", "data": []any{
 			map[string]any{"id": ChatModel}, map[string]any{"id": ResponsesModel}, map[string]any{"id": MessagesModel},
-			map[string]any{"id": EmbedModel},
+			map[string]any{"id": EmbedModel}, map[string]any{"id": DecideModel},
 		}})
 	default:
 		http.Error(w, `{"error":{"message":"no such route"}}`, http.StatusNotFound)

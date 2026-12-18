@@ -208,11 +208,15 @@ log.Print(resp.ReasoningSent) // "off", "low", "medium", "budget:256", or "" (de
 - `ForModel(id)` is the one-host client for `ListModels` and the raw calls.
 
 Tests in a consuming module use `llmwiretest`: `Registry()` holds the synthetic
-`ChatModel` / `EmbedModel`, and `NewServer(t)` is a recording fake
+`ChatModel` / `EmbedModel` / `DecideModel`, and `NewServer(t)` is a recording fake
 (`srv.Client()`, or `Config{Registry: llmwiretest.Registry(), Lookup: srv.Lookup}`
 for code that calls `FromEnvModels`). Assert `srv.Last().Reasoning()` against
 `llmwiretest.MinimalSent` and `srv.Last().MaxTokens()` against
 `n + llmwiretest.MinimalOverhead`: intent, not a vendor's spelling.
+`srv.SetAnswer("team", llmwiretest.Choose("web", 0.9))` scripts a `Decide`
+answer by question name (also `Predicate`, `Rate`, `Refuse`); unscripted
+questions get a fixed one. On every route, `SetError(status, code)` fails the
+calls and `Hold()` keeps them waiting until released or cancelled.
 
 ## Decisions
 
