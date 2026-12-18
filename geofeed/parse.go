@@ -21,21 +21,8 @@ const (
 // the first counts. A read error ends the sequence.
 func Parse(r io.Reader) iter.Seq[Entry] {
 	return func(yield func(Entry) bool) {
-		br := bufio.NewReaderSize(r, 64<<10)
 		seen := map[netip.Prefix]struct{}{}
-		for {
-			line, ok, err := readLine(br)
-			if err != nil {
-				return
-			}
-			if !ok {
-				continue
-			}
-			line = strings.TrimSpace(strings.TrimPrefix(cutComment(line), "\ufeff"))
-			if line == "" {
-				continue
-			}
-			e, ok := parseEntry(line)
+		for e, ok := range Lines(r) {
 			if !ok {
 				continue
 			}
@@ -44,6 +31,31 @@ func Parse(r io.Reader) iter.Seq[Entry] {
 			}
 			seen[e.Prefix] = struct{}{}
 			if !yield(e) {
+				return
+			}
+		}
+	}
+}
+
+// Lines is Parse for a caller that counts what Parse skips: it yields every line but blank ones and comments, with
+// its entry or false for an unusable line, and repeated prefixes too.
+func Lines(r io.Reader) iter.Seq2[Entry, bool] {
+	return func(yield func(Entry, bool) bool) {
+		br := bufio.NewReaderSize(r, 64<<10)
+		for {
+			line, ok, err := readLine(br)
+			if err != nil {
+				return
+			}
+			line = strings.TrimSpace(strings.TrimPrefix(cutComment(line), "\ufeff"))
+			if line == "" {
+				continue
+			}
+			var e Entry
+			if ok {
+				e, ok = parseEntry(line)
+			}
+			if !yield(e, ok) {
 				return
 			}
 		}
