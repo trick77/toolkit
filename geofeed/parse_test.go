@@ -54,14 +54,29 @@ func TestParse_lineEndings(t *testing.T) {
 // Inside quotes neither '#' nor CR ends anything; both lines are from real feeds.
 func TestParse_quoted(t *testing.T) {
 	for body, want := range map[string][]string{
-		"10.0.0.0/24,NZ,,\"Hawke&#039;s Bay, HB\",4294 # x\n":         {"10.0.0.0/24 NZ||Hawke&#039;s Bay, HB|4294"},
+		"10.0.0.0/24,NZ,,\"Hawke&#039;s Bay, HB\",4294 # x\n":        {"10.0.0.0/24 NZ||Hawke&#039;s Bay, HB|4294"},
 		"\"10.0.0.0/21\r\",US,US-VA,Culpeper,\r\n10.1.0.0/24,DE\r\n": {"10.0.0.0/21 US|US-VA|Culpeper|", "10.1.0.0/24 DE|||"},
-		"10.0.0.0/24,DE,,\"Bonn # x\n10.1.0.0/24,DE\n":              {"10.0.0.0/24 DE||Bonn|", "10.1.0.0/24 DE|||"},
-		"\"10.0.0.0/24\",DE\r\"10.1.0.0/24\",AT\r":                  {"10.0.0.0/24 DE|||", "10.1.0.0/24 AT|||"},
+		"10.0.0.0/24,DE,,\"Bonn # x\n10.1.0.0/24,DE\n":               {"10.0.0.0/24 DE||Bonn|", "10.1.0.0/24 DE|||"},
+		"\"10.0.0.0/24\",DE\r\"10.1.0.0/24\",AT\r":                   {"10.0.0.0/24 DE|||", "10.1.0.0/24 AT|||"},
 	} {
 		if got := parseStrings(body); !slices.Equal(got, want) {
 			t.Errorf("%q: got %q, want %q", body, got, want)
 		}
+	}
+}
+
+func TestLines(t *testing.T) {
+	body := "# x\n\n10.0.0.0/24,DE\n10.0.0.0/24,AT\njunk # x\n" + strings.Repeat("x", maxLine+1) + "\n#" + strings.Repeat("x", maxLine) + "\n10.0.1.0/24"
+	var got []string
+	for e, ok := range Lines(strings.NewReader(body)) {
+		if !ok {
+			got = append(got, "unusable")
+			continue
+		}
+		got = append(got, entryString(e))
+	}
+	if want := []string{"10.0.0.0/24 DE|||", "10.0.0.0/24 AT|||", "unusable", "unusable", "10.0.1.0/24 |||"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
