@@ -31,8 +31,8 @@ func Parse(r io.Reader) iter.Seq[Entry] {
 			if !ok {
 				continue
 			}
-			line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
-			if line == "" || line[0] == '#' {
+			line = strings.TrimSpace(strings.TrimPrefix(cutComment(line), "\ufeff"))
+			if line == "" {
 				continue
 			}
 			e, ok := parseEntry(line)
@@ -50,21 +50,31 @@ func Parse(r io.Reader) iter.Seq[Entry] {
 	}
 }
 
-// readLine returns the next line without its terminator; ok is false for one over maxLine, which is consumed.
+// cutComment drops a comment: from a '#' to the end of the line, also after an entry (RFC 8805 §2.1).
+func cutComment(line string) string {
+	line, _, _ = strings.Cut(line, "#")
+	return line
+}
+
+// readLine returns the next line without its terminator: LF, CRLF or, from old spreadsheet exports, CR alone (CRLF
+// yields an empty line more). ok is false for a line over maxLine, which is consumed.
 func readLine(r *bufio.Reader) (line string, ok bool, err error) {
 	var b []byte
 	tooLong := false
 	for {
-		chunk, more, err := r.ReadLine()
-		if err != nil {
+		c, err := r.ReadByte()
+		if err == io.EOF && len(b) > 0 { // the last line has no terminator
+			c, err = '\n', nil
+		}
+		switch {
+		case err != nil:
 			return "", false, err
-		}
-		if !tooLong {
-			b = append(b, chunk...)
-			tooLong = len(b) > maxLine
-		}
-		if !more {
+		case c == '\n' || c == '\r':
 			return string(b), !tooLong, nil
+		case len(b) == maxLine:
+			tooLong = true
+		default:
+			b = append(b, c)
 		}
 	}
 }

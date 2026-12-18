@@ -34,6 +34,23 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParse_comments(t *testing.T) {
+	got := parseStrings("10.0.0.0/24,DE # office\n10.0.1.0/24 # x\n10.0.2.0/24,DE,DE-BE,Berlin,10115 # x, y\n #10.0.3.0/24\n")
+	want := []string{"10.0.0.0/24 DE|||", "10.0.1.0/24 |||", "10.0.2.0/24 DE|DE-BE|Berlin|10115"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestParse_lineEndings(t *testing.T) {
+	want := []string{"10.0.0.0/24 DE|||", "10.0.1.0/24 AT|||"}
+	for _, end := range []string{"\n", "\r\n", "\r"} {
+		if got := parseStrings("# x" + end + "10.0.0.0/24,DE" + end + "10.0.1.0/24,AT" + end); !slices.Equal(got, want) {
+			t.Errorf("%q: got %q, want %q", end, got, want)
+		}
+	}
+}
+
 func TestParse_stopsWhenTheCallerDoes(t *testing.T) {
 	n := 0
 	for range Parse(strings.NewReader("10.0.0.0/24\n10.0.1.0/24\n")) {
