@@ -50,17 +50,34 @@ func Parse(r io.Reader) iter.Seq[Entry] {
 	}
 }
 
-// cutComment drops a comment: from a '#' to the end of the line, also after an entry (RFC 8805 §2.1).
+// cutComment drops a comment: from a '#' to the end of the line, also after an entry (RFC 8805 §2.1). A '#' inside
+// quotes is data ("Hawke&#039;s Bay, HB"), unless the quotes never close.
 func cutComment(line string) string {
-	line, _, _ = strings.Cut(line, "#")
+	first, quoted := -1, false
+	for i := range len(line) {
+		switch line[i] {
+		case '"':
+			quoted = !quoted
+		case '#':
+			if !quoted {
+				return line[:i]
+			}
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if quoted && first >= 0 {
+		return line[:first]
+	}
 	return line
 }
 
 // readLine returns the next line without its terminator: LF, CRLF or, from old spreadsheet exports, CR alone (CRLF
-// yields an empty line more). ok is false for a line over maxLine, which is consumed.
+// yields an empty line more; inside quotes a CR is data). ok is false for a line over maxLine, which is consumed.
 func readLine(r *bufio.Reader) (line string, ok bool, err error) {
 	var b []byte
-	tooLong := false
+	tooLong, quoted := false, false
 	for {
 		c, err := r.ReadByte()
 		if err == io.EOF && len(b) > 0 { // the last line has no terminator
@@ -69,11 +86,12 @@ func readLine(r *bufio.Reader) (line string, ok bool, err error) {
 		switch {
 		case err != nil:
 			return "", false, err
-		case c == '\n' || c == '\r':
+		case c == '\n' || c == '\r' && !quoted:
 			return string(b), !tooLong, nil
 		case len(b) == maxLine:
 			tooLong = true
 		default:
+			quoted = quoted != (c == '"')
 			b = append(b, c)
 		}
 	}
