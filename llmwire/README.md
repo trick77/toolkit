@@ -252,7 +252,8 @@ figures are pointers: the model can refuse one question (`Refused`) and answer
 the rest, and a refusal must not read as a probability of 0. A reply with a
 missing, extra, misnamed or wrong-kind answer is `ErrResponseShape`, never a
 partial result. The documented limits (400 questions, 255 options, 10 levels)
-are checked before sending. `gpt-6-luna` is documented, not measured.
+are checked before sending. Answers and usage are measured on `gpt-6-luna`; the
+limits and the refusal are OpenAI's documentation.
 
 ## Scope
 

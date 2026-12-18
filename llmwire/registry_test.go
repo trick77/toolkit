@@ -209,6 +209,26 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 		}
 	})
 
+	t.Run("gpt-6-luna as the Decide probes read it", func(t *testing.T) {
+		p := mustLookup(t, reg, "gpt-6-luna")
+		if p.Verified != VerifiedMeasured || p.Endpoint != EndpointDecisions || p.WireAPI != WireDecisions {
+			t.Errorf("DecideEveryKind: verified %q endpoint %q wire_api %q", p.Verified, p.Endpoint, p.WireAPI)
+		}
+		// The usage objects DecideCacheContainment read, at the documented
+		// rates: 152 uncached tokens both times, 6404 written, then read.
+		for usage, want := range map[string]int64{
+			`{"input_tokens":6556,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":6404,` +
+				`"cache_write_tokens_details":{"ttl_30m_tokens":6404,"ttl_12h_tokens":0}},"output_tokens":0}`: 815_700,
+			`{"input_tokens":6556,"input_tokens_details":{"cached_tokens":6404,"cache_write_tokens":0,` +
+				`"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}},"output_tokens":0}`: 79_240,
+		} {
+			cost, warnings := priceCall(p, parseUsage([]byte(usage)), nil, 200, testStart)
+			if cost.Provenance != FromTable || cost.NanoUSD != want || len(warnings) != 0 {
+				t.Errorf("DecideCacheContainment: cost %+v, warnings %v, want %d", cost, warnings, want)
+			}
+		}
+	})
+
 	t.Run("gpt-6.2-sol as the Responses probes read it", func(t *testing.T) {
 		p := mustLookup(t, reg, "gpt-6.2-sol")
 		if p.Verified != VerifiedMeasured || p.WireAPI != WireResponses {

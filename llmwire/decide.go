@@ -12,8 +12,11 @@ import (
 // Decisions: typed questions about one input, answered with probabilities
 // instead of text. Non-streaming, one request per call, no sampling, no cap.
 //
-// Source: OpenAI's Decisions guide and API reference, read 2026-12-18. NOT
-// measured: no probe has run (TestProbe_Decide* in eval_decide_test.go).
+// Source: OpenAI's Decisions guide and API reference, read 2026-12-18. The
+// reply is MEASURED on gpt-6-luna against api.openai.com the same day
+// (TestProbe_Decide*, FINDINGS.md): the three answer shapes, names echoed,
+// question order kept, score as the weighted mean of indexes from 0, cache
+// lanes inside input_tokens. NOT measured: a refusal, the request limits.
 //
 // An answer is a number a caller compares against a threshold, so the failure
 // that matters is a missing one read as 0.0. Hence pointers on Answer, and a

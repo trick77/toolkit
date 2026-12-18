@@ -58,7 +58,7 @@ downgrade. Fully resolved at load: no call-site defaults.
 
 - Usage fields are **pointers**: "not reported" is not zero.
 - `prompt_tokens` **includes** `cached_tokens` and `cache_write_tokens`
-  (measured gpt-6.2-sol); `completion_tokens` **includes** `reasoning_tokens`.
+  (measured gpt-6.2-sol, gpt-6-luna); `completion_tokens` **includes** `reasoning_tokens`.
   Subtract, never add. Messages differs: cache lanes sit **beside**
   `input_tokens`, added.
 - Priced **per call** with the model that ran; totals sum prices, never tokens.
