@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,10 +26,7 @@ const (
 	maxRedirects = 3
 )
 
-var (
-	errOversize = fmt.Errorf("larger than %d bytes", maxBytes)
-	errNoFeed   = errors.New("no geofeed file in the response")
-)
+var errOversize = fmt.Errorf("larger than %d bytes", maxBytes)
 
 // Client fetches geofeeds: https on port 443 of public addresses only, at most 3 redirects, 30 s and 10 MB each.
 type Client struct {
@@ -39,9 +37,9 @@ type Client struct {
 	anyPort   bool
 }
 
-// Fetch returns the body of the geofeed at url, decompressed. The error is ErrGone, ErrEmpty, or anything else for a
-// feed that could not be read this time (unreachable, refused, rate limited, a page that is no geofeed). It tries
-// once: the caller decides when to come back.
+// Fetch returns the body of the geofeed at url, decompressed. A response other than 200 is a *StatusError, ErrGone
+// among them; ErrEmpty and ErrNoFeed come with the body, for a caller that judges it itself. Any other error is a feed
+// out of reach. It tries once: the caller decides when to come back.
 func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -61,12 +59,8 @@ func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound, http.StatusGone:
-		return nil, fmt.Errorf("%w: HTTP %d", ErrGone, resp.StatusCode)
-	default:
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return nil, &StatusError{Code: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	b, err := readBody(resp)
 	if err != nil {
@@ -76,10 +70,22 @@ func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 	case hasEntry(b):
 		return b, nil
 	case isEmptyFeed(b):
-		return nil, ErrEmpty
+		return b, ErrEmpty
 	default:
-		return nil, errNoFeed
+		return b, ErrNoFeed
 	}
+}
+
+// retryAfter reads the header in either form, seconds or a date (RFC 9110 §10.2.3); 0 without a usable one.
+func retryAfter(h string) time.Duration {
+	h = strings.TrimSpace(h)
+	if n, err := strconv.ParseInt(h, 10, 32); err == nil {
+		return max(0, time.Duration(n)*time.Second)
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		return max(0, time.Until(t))
+	}
+	return 0
 }
 
 // checkURL refuses what a geofeed URL must not be: anything but https, another port than 443, credentials.

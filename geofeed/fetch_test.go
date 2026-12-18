@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -156,13 +157,38 @@ func TestFetch_rateLimited(t *testing.T) {
 		if ua := r.UserAgent(); ua != "test/1" {
 			t.Errorf("User-Agent %q", ua)
 		}
-		w.Header().Set("Retry-After", "0")
+		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	_, err := c.Fetch(guarded(t), srv.URL+"/feed.csv")
-	if err == nil || err.Error() != "HTTP 429" || calls.Load() != 1 {
-		t.Errorf("err %v after %d requests, want HTTP 429 after 1", err, calls.Load())
+	var status *StatusError
+	if !errors.As(err, &status) || *status != (StatusError{429, 7 * time.Second}) || errors.Is(err, ErrGone) || calls.Load() != 1 {
+		t.Errorf("err %+v after %d requests, want HTTP 429 with 7 s after 1", err, calls.Load())
 	}
+}
+
+// Without an entry the body comes along: a caller may know the format better.
+func TestFetch_bodyWithoutEntry(t *testing.T) {
+	for body, want := range map[string]error{"# none yet\n": ErrEmpty, "1.2.3.0/24;NL\n": ErrNoFeed} {
+		srv, c := testServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+		if b, err := c.Fetch(guarded(t), srv.URL+"/feed.csv"); string(b) != body || !errors.Is(err, want) {
+			t.Errorf("%q: got %q, err %v, want %v", body, b, err, want)
+		}
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // a still clock
+		for h, want := range map[string]time.Duration{
+			"": 0, "120": 2 * time.Minute, " 5 ": 5 * time.Second, "0": 0, "-3": 0, "soon": 0, "99999999999999999999": 0,
+			time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat): 90 * time.Second,
+			time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat):       0,
+		} {
+			if got := retryAfter(h); got != want {
+				t.Errorf("%q: %v, want %v", h, got, want)
+			}
+		}
+	})
 }
 
 func TestFetch_endsWithItsContext(t *testing.T) {
