@@ -537,6 +537,39 @@ Latency: 1.1-1.6s to headers on every typed call.
 Not measured: vision, `limits`, a hard prompt's reasoning depth (no
 `overhead`), the 12-hour retention.
 
+### `gpt-6-luna` (decisions)
+
+Measured on 2026-12-18 against `api.openai.com/v1` directly, on `/decisions`
+only: the `Decide*` probes (`eval_decide_test.go`), typed through `FromEnv`.
+3 calls, about $0.001 at list.
+
+| fact | measured | probe |
+|---|---|---|
+| reply shape | **as documented** for predicate, choice and score: names echoed, question order kept, a probability per option and level, `model` echoed as `gpt-6-luna` | `DecideEveryKind` |
+| `score` | **weighted mean of the level indexes from 0**: 1.98 on 0 / 0.02 / 0.98 | `DecideEveryKind` |
+| `confidence` | **reported** on choice and score | `DecideEveryKind` |
+| `output_tokens` | **0** | `DecideEveryKind` |
+| usage containment | **cached AND cache_write INSIDE input_tokens** | `DecideCacheContainment` |
+
+**The cache works unasked, and the first call pays for the write.** The same
+input and question twice:
+
+| call | `input_tokens` | `cached_tokens` | `cache_write_tokens` | uncached |
+|---|---|---|---|---|
+| 1 | 6556 | 0 | 6404 | 152 |
+| 2 | 6556 | 6404 | 0 | 152 |
+
+`cache_write_tokens_details`: `ttl_30m_tokens` 6404, `ttl_12h_tokens` 0, so an
+automatic write bills at the 30-minute rate the profile holds.
+
+Stated facts answered at the ends of the scale: a reported defect 1, a refund
+nobody mentioned 0, the topic 1 / 0.
+
+Latency: 1.73s for four questions on 563 tokens, 0.31s for the cached call.
+
+Not measured: a refusal, the request limits, the rates and the long-context
+tier (guide and pricing page), the route behind a gateway.
+
 ## Where the documentation is wrong
 
 | claim | source | measured |
@@ -633,6 +666,8 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
 
 ## Still open
 
+- **`gpt-6-luna` on `/decisions`: a refusal, the limits.** No probe provoked a refused question; the shape read is the
+  reference's. The 400 / 255 / 10 and the character limits are the reference's too, refused before sending.
 - **`gpt-6.2-sol`: vision, limits, reasoning on a hard prompt.** All from the model page or untested; no `overhead`, so
   `MaxAnswerTokens` adds `DefaultReasoningOverhead` at every level.
 - **Cache-write containment on `gpt-6.1-sol` itself.** Its 2.50 rides on the

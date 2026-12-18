@@ -690,8 +690,11 @@ profiles:
 
   # ---------------------------------------------------------------------------
   # OpenAI decisions: typed questions answered with probabilities
-  # (Client.Decide). NOTHING here is measured, every bit is the Decisions guide
-  # and the API reference, read 2026-12-18. The eval is TestProbe_Decide*.
+  # (Client.Decide). From the Decisions guide and the API reference, read
+  # 2026-12-18, and probed the same day on api.openai.com: TestProbe_Decide*,
+  # 3 calls, FINDINGS.md. MEASURED: the route, the reply shape of all three
+  # kinds, usage and its cache lanes. NOT measured: the limits, a refusal, the
+  # rates, the long-context tier.
   #
   # gpt-6-luna also serves chat. This entry is its decisions endpoint only and
   # claims nothing about chat; a chat entry would need an id of its own, the
@@ -703,10 +706,11 @@ profiles:
     wire_api: decisions
     wire_model_id: gpt-6-luna
     provider: openai
-    verified: source-derived
-    # Reference: "Ask 1-400 questions about the input", "Provide between 2 and
+    verified: measured
+    # NOT measured. Reference: "Ask 1-400 questions about the input", "Provide between 2 and
     # 255 choices", levels 2 to 10 items, maxLength 10485760 on input and
-    # 1048576 on every other text.
+    # 1048576 on every other text. Behind LiteLLM the cap is lower: its
+    # /v1/decisions page says "1 to 128 questions" (documented, not measured).
     decision:
       max_questions: 400
       max_options: 255
@@ -716,13 +720,15 @@ profiles:
     # limits ABSENT: the model page gives a context for the model, neither the
     # guide nor the reference gives one for this endpoint.
     #
-    # Guide, "Pricing and availability": "uncached input costs $0.10 per 1M
+    # Rates and tier NOT measured. Guide, "Pricing and availability": "uncached input costs $0.10 per 1M
     # tokens", "Cache-read and cache-write rates match the standard gpt-6-luna
     # prompt caching rates", "Output tokens are not charged", "long-context
     # input pricing multipliers apply". Pricing page, standard tier: 0.10
     # input, 0.01 cached, 0.125 30-minute write; over 272,000 input tokens
     # 0.20 / 0.02 / 0.25. The page's 0.50 output is the other endpoints'.
-    # Reads and writes sit inside input_tokens (guide), as on gpt-6.2-sol.
+    # Reads and writes sit inside input_tokens, MEASURED: a 6556-token call
+    # wrote 6404 (all ttl_30m_tokens, the lane priced here), the identical
+    # second one read 6404, input_tokens 6556 both times. output_tokens was 0.
     # Not modelled: the 10% regional uplift, a route llmwire does not choose.
     cost:
       input: 0.10
@@ -736,9 +742,10 @@ profiles:
       source_url: https://developers.openai.com/api/docs/guides/decisions
       verified_on: 2026-12-18
     notes: >-
-      Not measured. Any single question can be refused while the others are
-      answered. Shared input over 1024 tokens is cached unasked; the questions
-      are outside the cached prefix.
+      Any single question can be refused while the others are answered
+      (documented, not seen). Shared input over 1024 tokens is cached unasked,
+      and a first call pays the write rate; the questions are outside the
+      cached prefix.
 
   # ---------------------------------------------------------------------------
   # OpenAI chat. Onboarded as the model behind a LiteLLM gateway route

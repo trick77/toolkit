@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// Probes for the decisions endpoint. None has run yet: gpt-6-luna's entry is
-// source-derived until they do.
+// Probes for the decisions endpoint. Both passed on 2026-12-18 against
+// api.openai.com, 3 calls (FINDINGS.md, gpt-6-luna). No refusal came back and
+// no limit was tried.
 
 const decideModel = "gpt-6-luna"
 

@@ -27,7 +27,7 @@ import (
 //     against api.openai.com, 2026-11-20: a cold 6428-token prompt reported
 //     cache_write_tokens 6425 and cached_tokens 0, the identical second call
 //     cached_tokens 6425 and cache_write_tokens 0, input_tokens 6428 both
-//     times. Written tokens bill at the cache_write rate, so they come out of
+//     times (gpt-6-luna on /decisions the same, 2026-12-18). Written tokens bill at the cache_write rate, so they come out of
 //     the full-rate lane like reads do. This replaced an ASSUMPTION that
 //     writes sat beside the total, which no endpoint had reported until then.
 //     The 12-hour retention bills above the cache_write rate (ttl_12h_tokens
