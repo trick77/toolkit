@@ -63,10 +63,15 @@ const (
 	WireMessages WireAPI = "messages"
 )
 
-// WireDecisions is OpenAI's POST /decisions, the one protocol a decisions
-// profile can speak so far. Stated on the profile, with no default: vendors
-// spell these calls differently (decisionProtocols).
-const WireDecisions WireAPI = "decisions"
+// The protocols a decisions profile can speak. Stated on the profile, with no
+// default: vendors spell these calls differently (decisionProtocols).
+const (
+	// WireDecisions is OpenAI's POST /decisions.
+	WireDecisions WireAPI = "decisions"
+	// WireSystemOne is POST /systemone, spoken by Microsoft's decision models
+	// and served under the same name by LiteLLM.
+	WireSystemOne WireAPI = "systemone"
+)
 
 // ReasoningControl is HOW a model's reasoning depth is expressed on the wire.
 // Models that reason differ in the knob, not just in its values: one takes a

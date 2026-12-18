@@ -255,9 +255,14 @@ partial result. The documented limits (400 questions, 255 options, 10 levels)
 are checked before sending. Answers and usage are measured on `gpt-6-luna`; the
 limits and the refusal are OpenAI's documentation.
 
+`microsoft-decision-1.1` takes the same `DecideRequest`, up to 128 questions, and
+speaks `/systemone` (`wire_api: systemone`), behind LiteLLM or on Foundry. On
+Foundry the deployment has to carry the profile's name. From the documentation,
+not measured.
+
 ## Scope
 
-OpenAI's `/embeddings` and `/decisions`, and three chat protocols: OpenAI's
+OpenAI's `/embeddings` and `/decisions`, Microsoft's `/systemone`, and three chat protocols: OpenAI's
 `/chat/completions`, `/responses` for a model whose profile says `wire_api: responses`, and
 Anthropic's `/messages` for `wire_api: messages`. That is a profile fact, fixed
 at load: one model, one protocol, and `Chat`/`ChatStream` look the same
