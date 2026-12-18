@@ -48,7 +48,7 @@ in-process fetcher must not let a model-chosen URL exhaust memory. Only bodies
 over the cap behave differently from upstream. Do not "fix" the default back to
 unlimited.
 
-## Hard constraint — SSRF guard (`ssrf.go`)
+## Hard constraint — SSRF guard (`ssrf.go`, the check itself in `../internal/netguard`, shared with geofeed)
 
 Strict default-deny: only globally-routable public unicast IPs may be reached.
 Enforcement lives in `net.Dialer.Control`, which runs *after DNS resolution* so
