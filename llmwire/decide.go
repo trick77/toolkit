@@ -17,6 +17,7 @@ import (
 // (TestProbe_Decide*, FINDINGS.md): the three answer shapes, names echoed,
 // question order kept, score as the weighted mean of indexes from 0, cache
 // lanes inside input_tokens. NOT measured: a refusal, the request limits.
+// The second protocol is in systemone.go.
 //
 // An answer is a number a caller compares against a threshold, so the failure
 // that matters is a missing one read as 0.0. Hence pointers on Answer, and a
@@ -160,6 +161,7 @@ type decisionProtocol struct {
 // loader accepts there.
 var decisionProtocols = map[WireAPI]decisionProtocol{
 	WireDecisions: {route: routeDecisions, render: renderDecisionsBody, parse: parseDecisionsReply},
+	WireSystemOne: {route: routeSystemOne, render: renderSystemOneBody, parse: parseSystemOneReply},
 }
 
 // decisionReply is a decoded reply, its answers not yet checked.
@@ -394,9 +396,9 @@ type wireDistribution struct {
 	Probability *float64        `json:"probability"`
 }
 
-// parseDecisionsReply decodes a POST /decisions reply. Its answers already
-// come as a list in question order, so the questions are not needed.
-func parseDecisionsReply(redact redactor, raw json.RawMessage, _ []Question) (decisionReply, error) {
+// decodeDecisionReply reads what both protocols' replies share and returns the
+// answers as they came.
+func decodeDecisionReply(redact redactor, raw json.RawMessage) (decisionReply, json.RawMessage, error) {
 	var w struct {
 		Model   string          `json:"model"`
 		Answers json.RawMessage `json:"answers"`
@@ -404,17 +406,26 @@ func parseDecisionsReply(redact redactor, raw json.RawMessage, _ []Question) (de
 		Error   json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
-		return decisionReply{}, fmt.Errorf("llmwire: %w: decoding decisions response: %w (body: %s)",
+		return decisionReply{}, nil, fmt.Errorf("llmwire: %w: decoding decisions response: %w (body: %s)",
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
 	if jsonPresent(w.Error) {
-		return decisionReply{}, parseAPIErrorWith(redact, 0, raw)
+		return decisionReply{}, nil, parseAPIErrorWith(redact, 0, raw)
 	}
-	reply := decisionReply{model: w.Model, usage: parseUsage(w.Usage)}
+	return decisionReply{model: w.Model, usage: parseUsage(w.Usage)}, w.Answers, nil
+}
+
+// parseDecisionsReply decodes a POST /decisions reply. Its answers already
+// come as a list in question order, so the questions are not needed.
+func parseDecisionsReply(redact redactor, raw json.RawMessage, _ []Question) (decisionReply, error) {
+	reply, answers, err := decodeDecisionReply(redact, raw)
+	if err != nil {
+		return decisionReply{}, err
+	}
 	// Entry by entry: one answer of an unexpected shape stays a blank entry,
 	// which checkAnswers names by position, and the usage beside it is kept.
 	var entries []json.RawMessage
-	_ = json.Unmarshal(w.Answers, &entries)
+	_ = json.Unmarshal(answers, &entries)
 	reply.answers = make([]wireAnswer, len(entries))
 	for i, e := range entries {
 		if json.Unmarshal(e, &reply.answers[i]) != nil {

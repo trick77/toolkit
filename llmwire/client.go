@@ -6,7 +6,8 @@
 // POST {base}/chat/completions (the default) or /responses, or Anthropic's
 // /messages. The caller's request, response and stream types are the same for
 // all three; only plan's renderer and the reply parsers differ.
-// Embeddings are POST {base}/embeddings, typed decisions POST {base}/decisions.
+// Embeddings are POST {base}/embeddings, typed decisions POST
+// {base}/decisions or, for Microsoft's models, /systemone.
 //
 // This file is the transport. It knows nothing about model profiles: it takes a
 // request body already built, sends it, and returns what came back. Profile

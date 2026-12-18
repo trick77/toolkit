@@ -115,6 +115,9 @@ var evalRates = map[string]evalRate{
 	// is the dearest input lane. The decisions endpoint charges no output; the
 	// page's 0.75 for the model's others is kept as the over-bound.
 	"gpt-6-luna": {0.25, 0.75},
+	// No Microsoft page gives a rate. A bound, well over the 0.042 input that
+	// LiteLLM's table has for the 1.0 model; output is not billed.
+	"microsoft-decision-1.1": {0.25, 0.25},
 }
 
 // meter accumulates spend across the whole run. Shared by every probe, because

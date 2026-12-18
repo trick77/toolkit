@@ -174,7 +174,8 @@ func (r Request) Reasoning() string {
 
 // Server is a fake endpoint: /chat/completions, /responses and /messages
 // (plain and streamed), /embeddings, /decisions and /models. Every request is
-// recorded.
+// recorded. /systemone is not served: test with DecideModel, the caller's side
+// of Decide is the same.
 type Server struct {
 	*httptest.Server
 

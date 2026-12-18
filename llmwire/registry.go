@@ -352,7 +352,7 @@ func validateBaseURL(raw string, allowLoopbackHTTP bool) error {
 		return fmt.Errorf("base_url %q must be a bare root: no query, fragment or credentials", raw)
 	}
 	path := strings.TrimRight(u.Path, "/")
-	routes := []string{routeChat, routeResponses, routeMessages, routeEmbeddings, routeDecisions, routeModels}
+	routes := []string{routeChat, routeResponses, routeMessages, routeEmbeddings, routeDecisions, routeSystemOne, routeModels}
 	for _, route := range routes {
 		if strings.HasSuffix(path, route) {
 			return fmt.Errorf("base_url %q ends in a route (%s); the client appends the route itself: %s",
