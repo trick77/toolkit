@@ -1,0 +1,214 @@
+package geofeed
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// hangGuard only ends a hung test.
+const hangGuard = 30 * time.Second
+
+func guarded(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), hangGuard)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+const entry = "10.0.0.0/24,DE\n"
+
+func gzipped(t *testing.T, s string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	if _, err := io.WriteString(w, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// testServer serves mux over TLS; the client reaches it past the address guard and on its port.
+func testServer(t *testing.T, h http.Handler) (*httptest.Server, *Client) {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	return srv, &Client{UserAgent: "test/1", transport: srv.Client().Transport, anyPort: true}
+}
+
+func TestFetch(t *testing.T) {
+	gz := gzipped(t, entry)
+	big := entry + strings.Repeat("#", maxBytes)
+	bigGz := gzipped(t, big)
+	mux := http.NewServeMux()
+	body := func(path string, b []byte) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(b) })
+	}
+	status := func(path string, code int) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+	}
+	body("/ok.csv", []byte(entry))
+	body("/feed.csv.GZ", gz)
+	mux.HandleFunc("/labelled.csv.gz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(gz)
+	})
+	body("/cut.csv.gz", gz[:len(gz)-9])
+	body("/plain.csv.gz", []byte(entry))
+	body("/limit.csv", []byte(big[:maxBytes]))
+	body("/big.csv", []byte(big))
+	body("/big.csv.gz", bigGz)
+	body("/empty.csv", nil)
+	body("/comments.csv", []byte("# prefix,country_code,region_code,city,postal\n"))
+	body("/page", []byte("<html><body>Checking your browser</body></html>\n"))
+	status("/404", http.StatusNotFound)
+	status("/410", http.StatusGone)
+	status("/403", http.StatusForbidden)
+	status("/503", http.StatusServiceUnavailable)
+	mux.HandleFunc("/to-http", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://plain.example/ok.csv", http.StatusFound)
+	})
+	for i := range 4 { // /hop3 redirects three times before /ok.csv, /hop4 four
+		mux.HandleFunc(fmt.Sprintf("/hop%d", i+1), func(w http.ResponseWriter, r *http.Request) {
+			next := "/ok.csv"
+			if i > 0 {
+				next = fmt.Sprintf("/hop%d", i)
+			}
+			http.Redirect(w, r, next, http.StatusFound)
+		})
+	}
+	srv, c := testServer(t, mux)
+
+	for _, tc := range []struct {
+		path string
+		want string // the body
+		is   error  // the error, ...
+		says string // ... or a part of its text: an error that is neither ErrGone nor ErrEmpty
+	}{
+		{path: "/ok.csv", want: entry},
+		{path: "/hop3", want: entry},
+		{path: "/hop4", says: "more than 3 redirects"},
+		{path: "/to-http", says: `scheme "http" refused`},
+		{path: "/feed.csv.GZ", want: entry},
+		{path: "/labelled.csv.gz", want: entry},
+		{path: "/cut.csv.gz", says: "unexpected EOF"},
+		{path: "/plain.csv.gz", says: "invalid header"},
+		{path: "/limit.csv", want: big[:maxBytes]},
+		{path: "/big.csv", says: "larger than"},
+		{path: "/big.csv.gz", says: "larger than"},
+		{path: "/empty.csv", is: ErrEmpty},
+		{path: "/comments.csv", is: ErrEmpty},
+		{path: "/404", is: ErrGone},
+		{path: "/410", is: ErrGone},
+		{path: "/403", says: "HTTP 403"},
+		{path: "/503", says: "HTTP 503"},
+		{path: "/page", says: "no geofeed file"},
+	} {
+		b, err := c.Fetch(guarded(t), srv.URL+tc.path)
+		switch {
+		case tc.is != nil:
+			if !errors.Is(err, tc.is) {
+				t.Errorf("%s: err %v, want %v", tc.path, err, tc.is)
+			}
+		case tc.says != "":
+			if err == nil || !strings.Contains(err.Error(), tc.says) || errors.Is(err, ErrGone) || errors.Is(err, ErrEmpty) {
+				t.Errorf("%s: err %v, want %q", tc.path, err, tc.says)
+			}
+		case err != nil || string(b) != tc.want:
+			t.Errorf("%s: %d bytes, err %v; want %d bytes", tc.path, len(b), err, len(tc.want))
+		}
+	}
+}
+
+// One request per Fetch, also after a 429: retrying a host that asks for less only prolongs it.
+func TestFetch_rateLimited(t *testing.T) {
+	var calls atomic.Int32
+	srv, c := testServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if ua := r.UserAgent(); ua != "test/1" {
+			t.Errorf("User-Agent %q", ua)
+		}
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	_, err := c.Fetch(guarded(t), srv.URL+"/feed.csv")
+	if err == nil || err.Error() != "HTTP 429" || calls.Load() != 1 {
+		t.Errorf("err %v after %d requests, want HTTP 429 after 1", err, calls.Load())
+	}
+}
+
+func TestFetch_endsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(guarded(t))
+	srv, c := testServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	if _, err := c.Fetch(ctx, srv.URL+"/feed.csv"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v, want canceled", err)
+	}
+}
+
+// The production transport refuses the local test server: its address is loopback.
+func TestFetch_refusesLoopback(t *testing.T) {
+	srv, _ := testServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("request served") }))
+	c := &Client{anyPort: true}
+	if _, err := c.Fetch(guarded(t), srv.URL+"/feed.csv"); err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Errorf("err %v, want a refused address", err)
+	}
+}
+
+func TestFetch_refusesURL(t *testing.T) {
+	c := &Client{transport: http.NewFileTransport(http.Dir(t.TempDir()))}
+	for _, u := range []string{"http://geofeed.example/feed.csv", "https://geofeed.example:8443/f.csv", "://"} {
+		if _, err := c.Fetch(guarded(t), u); err == nil || errors.Is(err, ErrGone) {
+			t.Errorf("%s: err %v, want refused before any request", u, err)
+		}
+	}
+}
+
+func TestCheckURL(t *testing.T) {
+	c := &Client{}
+	for raw, ok := range map[string]bool{
+		"https://geofeed.example/feed.csv":     true,
+		"https://geofeed.example:443/feed.csv": true,
+		"https://geofeed.example:8443/f.csv":   false,
+		"http://geofeed.example/feed.csv":      false,
+		"https://user:pw@geofeed.example/f":    false,
+		"https:///feed.csv":                    false,
+	} {
+		p, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.checkURL(p) == nil; got != ok {
+			t.Errorf("%s: accepted %v, want %v", raw, got, ok)
+		}
+	}
+}
+
+func TestIsFeedFile(t *testing.T) {
+	for body, want := range map[string]bool{"": true, "# x\n": true, ",,,,\n": true, "\ufeff\"1.2.3.0/24,DE\"\n": true,
+		"Bloco;Pa\xeds\r\n209.61.35.0/24;Brasil\r\n": true, "2a07:54c1:4900::/48;NL,\n": true, "prefix,country_code\n": true,
+		`[{"prefix":"1.2.3.0/24"}]`: true, "\"# ip\",\"country\"\n": true,
+		"404 page not found\n": false, "Access denied, sorry": false, `{"error":"not found"}`: false, "Warning: x at 10:30:15": false,
+		"1.2.3.4 is blocked": false, "Error in DB::query": false, "2a14::/29;NL\n": true, "1.2.3.0 - 1.2.3.255,GB\n": true,
+		"\ufeff \n\ufeff<!DOCTYPE html>1.2.3.4": false, "<Error/>": false, "Notice: x 1.2.3.4\n<html>": false,
+		"\xff\xfe<\x00h\x00": false, "PK\x03\x04\x00": false, "%PDF-1.7": false} {
+		if got := isFeedFile([]byte(body)); got != want {
+			t.Errorf("%q: %v", body, got)
+		}
+	}
+}

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 - What lives here: shared libraries that are not base plumbing (integrations with the outside: mcpserver, llmwire,
-  webfetch, applemusic, analytics, notify). Base functionality goes to ship's kit; a library for
+  webfetch, applemusic, analytics, notify, geofeed). Base functionality goes to ship's kit; a library for
   one app stays in that app. User: kit "is more about common base functionality"; a repo per library "is totally
   overblown". llmwire and webfetch were own repos (archived after the move); their rules are their dir's AGENTS.md.
 - One module, one version line, a package per library. No nested go.mod: every new module costs release wiring.
@@ -21,6 +21,10 @@
 - cron: lifted from loom's `internal/schedule`; loom still runs its own copy until it switches. Consumer: flow. The
   floor between runs is the caller's (loom 12 h as a cost brake, flow 1 h). No outside system behind it: here and
   not in kit because it is a feature two apps share, not base plumbing.
+- geofeed: ported from ipverse core's `internal/geofeed`; core still runs its own copy until it switches. Consumer: lens.
+  `isFeedFile` comes from what real servers sent as 200 (feeds as text/html, challenge pages, JSON errors): change it
+  only with such a response as a test case. No 429 retry: the caller comes back a day later. Never import webfetch: it
+  pulls goquery and x/net/html into the consumer's binary.
 - notify: shoutrrr is the nicholas-fedor fork, not containrrr (owner's call, an exception to the 1k-star rule).
   Consumers: netra, trakk. Six services only (owner): most are never needed, and each is build weight in every app
   that notifies. Never import shoutrrr's router, not even from a test: it imports every service, MQTT (paho,
