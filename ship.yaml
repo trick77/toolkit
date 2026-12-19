@@ -2,7 +2,5 @@
 # A Go module: go get resolves only v-prefixed semver tags.
 tag_prefix: v
 visibility: public
-allow:
-  - rule: scaffold
-    path: .github/workflows/release.yaml
-    why: a merged Dependabot go.mod/go.sum bump releases by itself (public repo, free minutes); by hand otherwise
+dependabot:
+  release: true   # consumers get a bumped dependency without waiting for a release by hand

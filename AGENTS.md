@@ -36,8 +36,10 @@
 - Gate: `ship check` (`ship` is the `ship()` from ship's README).
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Branch + PR, never push to `master`.
-- Release by hand (`gh workflow run Release -f bump=auto`), except a merged Dependabot go.mod/go.sum bump: that one
-  releases itself (release.yaml, a ship.yaml `scaffold` allow). User: dependabot "auto-releases", the rest stays manual.
+- Release by hand (`gh workflow run Release -f bump=auto`), except an auto-merged Dependabot go.mod/go.sum bump:
+  that one releases itself (ship.yaml `dependabot.release`; a push trigger misses it, a GITHUB_TOKEN merge starts no
+  push run: #36 sat unreleased for five days). Merged by hand (a major) → release by hand, else the next auto-merged
+  bump takes it along. User: dependabot "auto-releases", the rest stays manual.
   A Dependabot release also ships whatever was merged since the last tag, at the bump its `Release:` lines ask for.
 - Commit subjects + PR titles: Go style `area: what` (`mcpserver: …`, `llmwire: …`, `webfetch: …`), gated by ship; release notes list them by area.
 - `.yaml`, never `.yml`.
