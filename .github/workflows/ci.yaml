@@ -33,3 +33,57 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+
+  # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so the Release workflow is dispatched
+  # here while a Dependabot commit since the last release touched go.dir's go.mod or go.sum (a change by hand there
+  # waits for its release by hand). Asked after every merged bump, not of this PR's files: release auto skips a commit
+  # master has moved past, the next bump's job then picks it up. The release holds a tree no gate ran on when the base
+  # had moved: the disjoint-file merge's accepted risk extends to it.
+  # !cancelled(): a re-run after a failed dispatch may have a red check, the merge had a green one.
+  release-bump:
+    needs: [dependabot]
+    if: >-
+      !cancelled() && needs.dependabot.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          TAG_PREFIX: "v"
+          GO_MOD: "go.mod"
+          GO_SUM: "go.sum"
+        # Each lookup an assignment of its own: in a pipe its failure would read as nothing to release.
+        run: |
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')"
+          # The repo's own releases only (tag_prefix, then X.Y.Z): a nested module's are kit/vX.Y.Z.
+          last="$(awk '{ p = ENVIRON["TAG_PREFIX"]; v = substr($0, length(p) + 1) }
+            substr($0, 1, length(p)) == p && v ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { print v }' <<< "$tags" |
+            sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+          if [ -z "$last" ]; then
+            echo "::notice::no release yet: the first one is cut by hand"
+            exit 0
+          fi
+          last="$TAG_PREFIX$last"
+          bumps="$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$last...$BASE_REF?per_page=100" \
+            --jq '.commits[] | select(.author.login == "dependabot[bot]") | .sha')"
+          for sha in $bumps; do
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha" --jq '.files[].filename')"
+            if grep -qxF -e "$GO_MOD" -e "$GO_SUM" <<< "$files"; then
+              gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
+              exit 0
+            fi
+          done
+          echo "::notice::no Dependabot bump of $GO_MOD or $GO_SUM since $last: no release"
+      # The PR is merged, so not on github.com/pulls/assigned's default list (open ones): the assignment notifies.
+      - if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/assignees" -f 'assignees[]=trick77' > /dev/null
+          echo "::notice::assigned to trick77: the release dispatch failed"
