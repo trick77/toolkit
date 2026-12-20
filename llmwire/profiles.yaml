@@ -761,6 +761,7 @@ profiles:
     wire_api: decisions
     wire_model_id: microsoft-decision-1.1
     provider: litellm
+    gateway: litellm
     verified: source-derived
     # LiteLLM's page for the route. Microsoft states none of the three, and no
     # length for a text.

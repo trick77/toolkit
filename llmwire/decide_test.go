@@ -88,36 +88,50 @@ func TestDecide_ReadsEveryKind(t *testing.T) {
 	}
 }
 
-// Over 272K input tokens the whole call bills at twice the input rates.
-// Microsoft's model goes through the gateway in OpenAI's spelling, under the
-// gateway's name for it and at the gateway's price.
+// Microsoft's model goes through the gateway in OpenAI's spelling, listed or
+// not, at the gateway's price. Without one the call is unpriced, not free.
 func TestDecide_MicrosoftThroughTheGateway(t *testing.T) {
-	srv := jsonServer(t, 200, decideReply(predicateAnswer, choiceAnswer, scoreAnswer), reply{header: map[string]string{litellmCostHeader: "2.604e-06"}})
-	c, err := FromEnv("microsoft-decision-1.1", Config{Lookup: mapLookup(gatewayEnv(srv.URL+"/v1", "microsoft-decision-1.1=gw-decision"))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := decideRequest()
-	req.Model = "microsoft-decision-1.1"
-	resp, _, err := c.Decide(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sent struct {
-		Model     string
-		Questions []struct{ Name string }
-	}
-	if err := json.Unmarshal(srv.lastBody(), &sent); err != nil || sent.Model != "gw-decision" || len(sent.Questions) != 3 {
-		t.Errorf("sent %+v, %v", sent, err)
-	}
-	if path := srv.last().URL.Path; path != "/v1/decisions" {
-		t.Errorf("sent to %s", path)
-	}
-	if cost := resp.Usage.Cost; len(resp.Answers) != 3 || cost.Provenance != Reported || cost.NanoUSD != 2604 {
-		t.Errorf("answers %+v, cost %+v", resp.Answers, cost)
+	for _, tc := range []struct{ models, wire string }{
+		{"microsoft-decision-1.1=gw-decision", "gw-decision"},
+		{"microsoft-decision-1.1", "microsoft-decision-1.1"},
+		{"gpt-5.4-mini", "microsoft-decision-1.1"},
+		{"", "microsoft-decision-1.1"},
+	} {
+		for _, priced := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%q priced %v", tc.models, priced), func(t *testing.T) {
+				var header map[string]string
+				want := Cost{Provenance: Unpriced}
+				if priced {
+					header = map[string]string{litellmCostHeader: "2.604e-06"}
+					want = Cost{Provenance: Reported, NanoUSD: 2604}
+				}
+				srv := jsonServer(t, 200, decideReply(predicateAnswer, choiceAnswer, scoreAnswer), reply{header: header})
+				c, err := FromEnv("microsoft-decision-1.1", Config{Lookup: mapLookup(gatewayEnv(srv.URL+"/v1", tc.models))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := decideRequest()
+				req.Model = "microsoft-decision-1.1"
+				resp, _, err := c.Decide(context.Background(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sent struct{ Model string }
+				if err := json.Unmarshal(srv.lastBody(), &sent); err != nil || sent.Model != tc.wire {
+					t.Errorf("sent model %q, %v", sent.Model, err)
+				}
+				if path := srv.last().URL.Path; path != "/v1/decisions" {
+					t.Errorf("sent to %s", path)
+				}
+				if got := resp.Usage.Cost; len(resp.Answers) != 3 || got.Provenance != want.Provenance || got.NanoUSD != want.NanoUSD {
+					t.Errorf("answers %+v, cost %+v", resp.Answers, got)
+				}
+			})
+		}
 	}
 }
 
+// Over 272K input tokens the whole call bills at twice the input rates.
 func TestDecide_LongContextTier(t *testing.T) {
 	body := `{"model":"gpt-6-luna","answers":[` + predicateAnswer + `],"usage":{"input_tokens":300000,"output_tokens":0}}`
 	req := decideRequest()
