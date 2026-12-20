@@ -209,8 +209,8 @@ func TestProfile_providerNameIsValidated(t *testing.T) {
 }
 
 // The shipped hosts: every vendor provider carries one, so an application
-// needs only its key. Two deliberate exceptions: a self-hosted litellm gateway
-// has no public host, and at microsoft every Foundry resource has its own.
+// needs only its key. The deliberate exception: a self-hosted litellm gateway
+// has no public host.
 func TestEveryEmbeddedVendorProviderShipsAHost(t *testing.T) {
 	reg := Default()
 	for _, id := range reg.Models() {
@@ -223,7 +223,7 @@ func TestEveryEmbeddedVendorProviderShipsAHost(t *testing.T) {
 			t.Errorf("%s: %v", id, err)
 			continue
 		}
-		if p.Provider != "litellm" && p.Provider != "microsoft" && pv.BaseURL == "" {
+		if p.Provider != "litellm" && pv.BaseURL == "" {
 			t.Errorf("%s: provider %q ships no base_url; an application would have to know the host", id, p.Provider)
 		}
 		if p.BaseURL != pv.BaseURL {

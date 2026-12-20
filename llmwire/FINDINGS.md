@@ -666,8 +666,8 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
 
 ## Still open
 
-- **`microsoft-decision-1.1` on `/systemone`: everything.** First to settle: the reply to a score (`probabilities`
-  keyed by index, `legend`), which no source shows for this model, the cached tokens in `usage`, the limits.
+- **`microsoft-decision-1.1` through LiteLLM's `/decisions`: everything.** First to settle: the labels of a score's
+  levels in the reply, which have to match the request's, the cached tokens in `usage`, the limits.
 - **`gpt-6-luna` on `/decisions`: a refusal, the limits.** No probe provoked a refused question; the shape read is the
   reference's. The 400 / 255 / 10 and the character limits are the reference's too, refused before sending.
 - **`gpt-6.2-sol`: vision, limits, reasoning on a hard prompt.** All from the model page or untested; no `overhead`, so

@@ -17,7 +17,6 @@ import (
 // (TestProbe_Decide*, FINDINGS.md): the three answer shapes, names echoed,
 // question order kept, score as the weighted mean of indexes from 0, cache
 // lanes inside input_tokens. NOT measured: a refusal, the request limits.
-// The second protocol is in systemone.go.
 //
 // An answer is a number a caller compares against a threshold, so the failure
 // that matters is a missing one read as 0.0. Hence pointers on Answer, and a
@@ -148,22 +147,6 @@ type DecideResponse struct {
 	Gateway Gateway
 }
 
-// decisionProtocol is one wire spelling of a decisions call, whole: its route,
-// its body, its reply. parse returns one wireAnswer per answer sent, however
-// the protocol keys them; checkAnswers holds them against the questions.
-type decisionProtocol struct {
-	route  string
-	render func(*Profile, DecideRequest) ([]byte, error)
-	parse  func(redactor, json.RawMessage, []Question) (decisionReply, error)
-}
-
-// decisionProtocols is keyed by the profile's wire_api, and is also what the
-// loader accepts there.
-var decisionProtocols = map[WireAPI]decisionProtocol{
-	WireDecisions: {route: routeDecisions, render: renderDecisionsBody, parse: parseDecisionsReply},
-	WireSystemOne: {route: routeSystemOne, render: renderSystemOneBody, parse: parseSystemOneReply},
-}
-
 // decisionReply is a decoded reply, its answers not yet checked.
 type decisionReply struct {
 	model   string
@@ -183,7 +166,6 @@ func (c *Client) Decide(ctx context.Context, req DecideRequest) (_ *DecideRespon
 	if err != nil {
 		return nil, nil, err
 	}
-	wire := decisionProtocols[p.WireAPI]
 
 	out := &DecideResponse{}
 	sum := callSummary{kind: "decide", model: req.Model, questions: len(req.Questions)}
@@ -193,12 +175,12 @@ func (c *Client) Decide(ctx context.Context, req DecideRequest) (_ *DecideRespon
 		c.finish(sum)
 	}()
 
-	body, err := wire.render(p, req)
+	body, err := renderDecisionsBody(p, req)
 	if err != nil {
 		return nil, nil, err
 	}
 	at := c.now()
-	raw, hdr, timing, err := c.rawCall(ctx, http.MethodPost, wire.route, body)
+	raw, hdr, timing, err := c.rawCall(ctx, http.MethodPost, routeDecisions, body)
 	out.Timing = timing
 	// Read before the error check, as on Chat: the call id is what matches a
 	// failure to the gateway's own log.
@@ -206,7 +188,7 @@ func (c *Client) Decide(ctx context.Context, req DecideRequest) (_ *DecideRespon
 	if err != nil {
 		return nil, warnings, err
 	}
-	reply, err := wire.parse(c.redact, raw, req.Questions)
+	reply, err := parseDecisionsReply(c.redact, raw)
 	if err != nil {
 		return nil, warnings, err
 	}
@@ -396,8 +378,7 @@ type wireDistribution struct {
 	Probability *float64        `json:"probability"`
 }
 
-// decodeDecisionReply reads what both protocols' replies share and returns the
-// answers as they came.
+// decodeDecisionReply reads the reply and returns the answers as they came.
 func decodeDecisionReply(redact redactor, raw json.RawMessage) (decisionReply, json.RawMessage, error) {
 	var w struct {
 		Model   string          `json:"model"`
@@ -415,9 +396,9 @@ func decodeDecisionReply(redact redactor, raw json.RawMessage) (decisionReply, j
 	return decisionReply{model: w.Model, usage: parseUsage(w.Usage)}, w.Answers, nil
 }
 
-// parseDecisionsReply decodes a POST /decisions reply. Its answers already
-// come as a list in question order, so the questions are not needed.
-func parseDecisionsReply(redact redactor, raw json.RawMessage, _ []Question) (decisionReply, error) {
+// parseDecisionsReply decodes a POST /decisions reply, its answers in question
+// order.
+func parseDecisionsReply(redact redactor, raw json.RawMessage) (decisionReply, error) {
 	reply, answers, err := decodeDecisionReply(redact, raw)
 	if err != nil {
 		return decisionReply{}, err
