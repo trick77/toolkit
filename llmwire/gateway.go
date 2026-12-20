@@ -11,6 +11,8 @@ import (
 // id means the gateway takes the public name unchanged. A listed profile is
 // reached through the litellm provider (LLMWIRE_LITELLM_BASE_URL and
 // LLMWIRE_LITELLM_API_KEY), an unlisted one through its own vendor as before.
+// A model only a gateway serves (provider litellm in profiles.yaml) goes there
+// listed or not; the list gives it another name.
 //
 // The names are the operator's, never the library's: a gateway is a
 // deployment, its aliases are that deployment's, and putting them in
@@ -99,7 +101,8 @@ func (r *Registry) viaGateway(routes map[string]string) (*Registry, error) {
 			return nil, fmt.Errorf("llmwire: %s names %q, which is already a route (base %q); list the model, not a route",
 				GatewayModelsEnv, id, base.Base)
 		}
-		if base.Gateway != "" {
+		// A model only this gateway serves is on it already: listing it names it.
+		if base.Gateway != "" && base.Gateway != gatewayProvider {
 			return nil, fmt.Errorf("llmwire: %s names %q, which is already reached through gateway %q; list the model, not a route",
 				GatewayModelsEnv, id, base.Gateway)
 		}

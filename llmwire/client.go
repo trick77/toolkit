@@ -375,8 +375,8 @@ func envEndpoint(model string, cfg Config, get func(string) string, routed bool)
 	// hand a vendor secret to another host and be answered with a 401
 	// whose log line says only "config".
 	if routed && p.Gateway != "" && cfg.APIKey != "" {
-		return envResolved{}, fmt.Errorf("llmwire: model %q is routed through the gateway by %s, but Config.APIKey is set; the gateway's key is %s",
-			model, GatewayModelsEnv, p.APIKeyEnv())
+		return envResolved{}, fmt.Errorf("llmwire: model %q goes through the gateway, but Config.APIKey is set; the gateway's key is %s",
+			model, p.APIKeyEnv())
 	}
 	out := envResolved{profile: p}
 	if p.Provider == "" {

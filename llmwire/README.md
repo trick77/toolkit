@@ -256,8 +256,8 @@ are checked before sending. Answers and usage are measured on `gpt-6-luna`; the
 limits and the refusal are OpenAI's documentation.
 
 `microsoft-decision-1.1` takes the same `DecideRequest`, up to 128 questions, and
-is reached through LiteLLM only (`LLMWIRE_LITELLM_*`), which translates
-`/decisions` for it. Foundry itself speaks another protocol. From the
+always goes to the LiteLLM gateway, which translates `/decisions` for it.
+`LLMWIRE_LITELLM_MODELS` is needed only when the gateway uses another name. Foundry itself speaks another protocol. From the
 documentation, not measured.
 
 ## Scope
@@ -352,7 +352,8 @@ crosses a wire; a gateway on any other host needs TLS in front of it.
 `<profile id>[=<name on the gateway>]`; a bare id means the gateway takes the
 public name. An application keeps asking for `gpt-5.4-mini`; a listed model is
 built as a route to the gateway under its alias, an unlisted one reaches its
-vendor as before. The left-hand side must be a profile id, because that is the
+vendor as before (`microsoft-decision-1.1` has none and goes to the gateway
+either way). The left-hand side must be a profile id, because that is the
 model the route inherits from: every capability, every parameter rule.
 
 A route carries no `cost` block and inherits none: the proxy reports real

@@ -21,7 +21,8 @@ func eachDecideModel(t *testing.T, probe func(t *testing.T, model string)) {
 }
 
 // decideProbe is one metered typed call through FromEnv: the vendor host with
-// its key, or the gateway when LLMWIRE_LITELLM_MODELS lists the model.
+// its key, or the gateway when LLMWIRE_LITELLM_MODELS lists the model or only
+// the gateway serves it.
 func decideProbe(t *testing.T, decideModel string, req DecideRequest) (*DecideResponse, []Warning, error) {
 	t.Helper()
 	evalGate(t)
