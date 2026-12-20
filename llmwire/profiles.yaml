@@ -52,12 +52,6 @@ providers:
     api_key_header: x-api-key
     headers:
       anthropic-version: "2026-10-21"
-  # Every Foundry resource has its own host: LLMWIRE_MICROSOFT_BASE_URL is
-  # required, https://<resource>.services.ai.azure.com/providers/microsoft/v1.
-  # A resource key goes bare in api-key (Microsoft's how-to; not measured); a
-  # bearer is an Entra ID token there, which this provider does not send.
-  microsoft:
-    api_key_header: api-key
   # A self-hosted gateway has no public host: LLMWIRE_LITELLM_BASE_URL is
   # required.
   litellm: {}
@@ -754,18 +748,19 @@ profiles:
       cached prefix.
 
   # ---------------------------------------------------------------------------
-  # Microsoft decisions (Client.Decide over /systemone). Read 2026-12-18,
-  # nothing probed: Microsoft's how-to for the request, LiteLLM's
-  # /v1/systemone page for the reply fields the how-to does not name
-  # (systemone.go). Behind a gateway the alias goes out as model; on Foundry
-  # it is the deployment's name.
+  # Microsoft decisions (Client.Decide). Read 2026-12-18 and 2026-12-20,
+  # nothing probed. Foundry speaks a protocol of its own, so the model is
+  # reached through LiteLLM only. Its decisions page: "any decision model in
+  # your model_list works on either route", "LiteLLM translates between the two
+  # formats". The same page's provider table names only the other route for
+  # Foundry.
   # ---------------------------------------------------------------------------
   - id: microsoft-decision-1.1
     display_name: Microsoft Decision 1.1
     endpoint: decisions
-    wire_api: systemone
+    wire_api: decisions
     wire_model_id: microsoft-decision-1.1
-    provider: microsoft
+    provider: litellm
     verified: source-derived
     # LiteLLM's page for the route. Microsoft states none of the three, and no
     # length for a text.
@@ -779,8 +774,8 @@ profiles:
     # cost ABSENT: no Microsoft page read gives a rate, only that output is not
     # billed. Behind a gateway the price is the proxy's header.
     notes: >-
-      A level has one text on the wire: label and description are sent as
-      "label: description". Whether a question can be refused is not documented.
+      Whether the gateway passes a level's description on to the model is not
+      documented, nor whether a question can be refused.
 
   # ---------------------------------------------------------------------------
   # OpenAI chat. Onboarded as the model behind a LiteLLM gateway route

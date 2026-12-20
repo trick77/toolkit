@@ -63,15 +63,11 @@ const (
 	WireMessages WireAPI = "messages"
 )
 
-// The protocols a decisions profile can speak. Stated on the profile, with no
-// default: vendors spell these calls differently (decisionProtocols).
-const (
-	// WireDecisions is OpenAI's POST /decisions.
-	WireDecisions WireAPI = "decisions"
-	// WireSystemOne is POST /systemone, spoken by Microsoft's decision models
-	// and served under the same name by LiteLLM.
-	WireSystemOne WireAPI = "systemone"
-)
+// WireDecisions is OpenAI's POST /decisions, the one protocol a decisions
+// profile can speak. Stated on the profile, with no default. A model whose
+// vendor spells the call differently is reached through a gateway that
+// translates.
+const WireDecisions WireAPI = "decisions"
 
 // ReasoningControl is HOW a model's reasoning depth is expressed on the wire.
 // Models that reason differ in the knob, not just in its values: one takes a
@@ -626,8 +622,8 @@ func (p Profile) validateDecisions(bad func(string, ...any) error) error {
 	if p.Embedding != (Embedding{}) {
 		return bad("a decisions profile must not declare embedding settings")
 	}
-	if _, ok := decisionProtocols[p.WireAPI]; !ok {
-		return bad("a decisions profile needs wire_api, one of %v, got %q", slices.Sorted(maps.Keys(decisionProtocols)), p.WireAPI)
+	if p.WireAPI != WireDecisions {
+		return bad("a decisions profile needs wire_api %q, got %q", WireDecisions, p.WireAPI)
 	}
 	d := p.Decision
 	if min(d.MaxQuestions, d.MaxOptions, d.MaxLevels, d.MaxInputChars, d.MaxTextChars) < 0 {
