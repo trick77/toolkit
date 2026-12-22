@@ -6,7 +6,7 @@ updates:
     schedule:
       interval: weekly
       day: friday
-      time: "07:00"
+      time: "18:00"
       timezone: Europe/Zurich
     cooldown:
       default-days: 7
@@ -47,7 +47,7 @@ updates:
     schedule:
       interval: weekly
       day: friday
-      time: "07:00"
+      time: "18:00"
       timezone: Europe/Zurich
     cooldown:
       default-days: 7
