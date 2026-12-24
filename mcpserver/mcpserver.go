@@ -367,8 +367,8 @@ func (h *handler) callTool(w http.ResponseWriter, r *http.Request, req request, 
 	dropped = append(dropped, droppedImages...)
 	structured, droppedStructured := h.structuredContent(p.Name, res.Structured)
 	dropped = append(dropped, droppedStructured...)
-	slog.Info("mcp tool call", "server", h.s.Name, "tool", p.Name, "is_error", res.IsError,
-		"ms", time.Since(start).Milliseconds(), "files", len(files), "blob_bytes", blobBytes,
+	slog.Info("tool call", "area", "mcp", "server", h.s.Name, "tool", p.Name, "is_error", res.IsError,
+		"took", time.Since(start), "files", len(files), "blob_bytes", blobBytes,
 		"images", len(images), "image_bytes", imageBytes, "not_attached", len(dropped))
 
 	text := res.Text
@@ -420,7 +420,7 @@ func (h *handler) imageContent(tool string, imgs []Image) (blocks, metas []map[s
 		blocks = append(blocks, map[string]any{"type": "image", "mimeType": img.MimeType, "data": img.Data})
 		meta := img.Meta
 		if _, err := json.Marshal(meta); err != nil {
-			slog.Warn("mcp image meta not encodable, sent empty", "server", h.s.Name, "tool", tool, "image", i+1, "err", err)
+			slog.Warn("image meta not encodable, sent empty", "area", "mcp", "server", h.s.Name, "tool", tool, "image", i+1, "err", err)
 			meta = nil
 		}
 		if meta == nil {
@@ -440,12 +440,12 @@ func (h *handler) structuredContent(tool string, in map[string]any) (out map[str
 	used := 0
 	for _, k := range slices.Sorted(maps.Keys(in)) {
 		if strings.EqualFold(k, "sources") || strings.EqualFold(k, "images") {
-			slog.Warn("mcp structured key reserved, dropped", "server", h.s.Name, "tool", tool, "key", k)
+			slog.Warn("structured key reserved, dropped", "area", "mcp", "server", h.s.Name, "tool", tool, "key", k)
 			continue
 		}
 		encoded, err := json.Marshal(in[k])
 		if err != nil {
-			slog.Warn("mcp structured value not encodable, dropped", "server", h.s.Name, "tool", tool, "key", k, "err", err)
+			slog.Warn("structured value not encodable, dropped", "area", "mcp", "server", h.s.Name, "tool", tool, "key", k, "err", err)
 			dropped = append(dropped, "structured "+k+" (not encodable)")
 			continue
 		}
