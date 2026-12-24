@@ -238,8 +238,9 @@ func New(cfg Config) *Client {
 		cap:       cfg.CallTimeout,
 		now:       cfg.Now,
 		registry:  cfg.Registry,
-		// component, not area: the caller's logger often carries an area.
-		log:   cfg.Logger.With("component", "llmwire"),
+		// lib, not area or component: the caller's logger may carry those, and
+		// ship's handlers keep the first value of a repeated key.
+		log:   cfg.Logger.With("lib", "llmwire"),
 		stats: &stats{},
 	}
 	if cfg.EmulateOpenCode {

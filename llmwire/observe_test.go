@@ -32,13 +32,30 @@ func TestChat_logsTheCallWithoutItsText(t *testing.T) {
 	if strings.Count(got, "\n") != 1 {
 		t.Fatalf("want one line, got:\n%s", got)
 	}
-	wantAll(t, got, `level=DEBUG msg="call finished" component=llmwire`, "kind=chat", "model=glm-5.3-flash",
+	wantAll(t, got, `level=DEBUG msg="call finished" lib=llmwire`, "kind=chat", "model=glm-5.3-flash",
 		"messages=1", "reasoning=low", "finish_reason=stop", "content_chars=5", "reasoning_chars=7",
 		"usage_reported=true", "input_tokens=258", "cache_read_tokens=192", "output_tokens=100",
 		"reasoning_tokens=40", "cost_usd=0.000066", "cost_provenance=from-table", " total=")
 	for _, leak := range []string{"secret", "hello", "thought"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("%q reached the log: %s", leak, got)
+		}
+	}
+}
+
+// A handler may keep only the first value of a repeated key, so the library's
+// name must not share one with what the caller's logger carries.
+func TestNew_namesItselfBesideTheCallersAttrs(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil)).With("area", "helper", "component", "llm")
+	if _, err := FromEnv("glm-5.3-flash", Config{BaseURL: "http://127.0.0.1:1", Logger: log}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	wantAll(t, got, " area=helper component=llm lib=llmwire ")
+	for _, key := range []string{" area=", " component=", " lib="} {
+		if n := strings.Count(got, key); n != 1 {
+			t.Errorf("%q %d times, want once: %s", key, n, got)
 		}
 	}
 }

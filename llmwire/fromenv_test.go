@@ -359,7 +359,7 @@ func TestFromEnv_logsItsSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"model=mimo-v2.6-pro", "provider=mimo", "base_url=https://token-plan-sgp.xiaomimimo.com/v1",
-		`msg="client configured" component=llmwire`, "api_key=LLMWIRE_MIMO_API_KEY", "emulate_opencode=true",
+		`msg="client configured" lib=llmwire`, "api_key=LLMWIRE_MIMO_API_KEY", "emulate_opencode=true",
 		"header_timeout=1m0s", "idle_timeout=1m30s", "call_timeout=15m0s",
 	} {
 		if !strings.Contains(got, want) {

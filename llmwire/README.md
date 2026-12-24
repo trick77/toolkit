@@ -139,7 +139,7 @@ and there is deliberately no way to supply one.
 
 **Reports every call, never its text.** `Config.Logger` (slog; `slog.Default()`
 when nil, so the line is JSON or text as the process already logs) gets one
-line per call: what went on the wire (message and tool counts, cap, sampling,
+line per call, marked `lib=llmwire`: what went on the wire (message and tool counts, cap, sampling,
 reasoning), what came back (`finish_reason`, content and reasoning lengths,
 tool calls), tokens per lane (input, cache read, cache write, output,
 reasoning), `cost_usd` with its provenance, the durations `headers`/
