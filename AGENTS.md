@@ -21,12 +21,11 @@
 - cron: lifted from loom's `internal/schedule`; loom still runs its own copy until it switches. Consumer: flow. The
   floor between runs is the caller's (loom 12 h as a cost brake, flow 1 h). No outside system behind it: here and
   not in kit because it is a feature two apps share, not base plumbing.
-- geofeed: ported from ipverse core's `internal/geofeed`; core still runs its own copy until it switches. Consumer: lens.
-  ErrEmpty makes lens delete a feed, so it needs proof (no data line at all): servers send block pages, JSON errors and
+- geofeed: ported from ipverse core, whose `internal/geofeed` now builds on it. ErrEmpty makes lens delete a feed, so it needs proof (no data line at all): servers send block pages, JSON errors and
   text naming the client's address as 200. No 429 retry: the caller comes back a day later. Never import webfetch: it
   pulls goquery and x/net/html into the consumer's binary.
 - notify: shoutrrr is the nicholas-fedor fork, not containrrr (owner's call, an exception to the 1k-star rule).
-  Consumers: netra, trakk. Six services only (owner): most are never needed, and each is build weight in every app
+  Six services only (owner): most are never needed, and each is build weight in every app
   that notifies. Never import shoutrrr's router, not even from a test: it imports every service, MQTT (paho,
   gorilla/websocket with GO-2026-6278) and XMPP (mellium) into go.mod and go.sum. Nor a service whose fork tests
   import it (pushbullet's did): go.sum then lists them all again.
@@ -35,11 +34,9 @@
 
 - Gate: `ship check` (`ship` is the `ship()` from ship's README).
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
-- Branch + PR, never push to `master`.
 - Release by hand (`gh workflow run Release -f bump=auto`), except an auto-merged Dependabot go.mod/go.sum bump:
   that one releases itself (ship.yaml `dependabot.release`; a push trigger misses it, a GITHUB_TOKEN merge starts no
   push run: #36 sat unreleased for five days). Merged by hand (a major) → release by hand, else the next auto-merged
   bump takes it along. User: dependabot "auto-releases", the rest stays manual.
   A Dependabot release also ships whatever was merged since the last tag, at the bump its `Release:` lines ask for.
 - Commit subjects + PR titles: Go style `area: what` (`mcpserver: …`, `llmwire: …`, `webfetch: …`), gated by ship; release notes list them by area.
-- `.yaml`, never `.yml`.
