@@ -142,7 +142,7 @@ func newEmitter(cfg Config, log *slog.Logger, tun tuning, transport http.RoundTr
 			// A redirect is a misconfiguration, and following one would hand the key to wherever it points.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		log:        log,
+		log:        log.With("area", "analytics"),
 		ch:         make(chan Event, tun.bufferSize),
 		stop:       make(chan struct{}),
 		done:       make(chan struct{}),
@@ -384,7 +384,7 @@ func (e *Emitter) send(final bool) (ok bool) {
 		e.backoff, e.resumeAt = 0, time.Time{}
 		if e.failing {
 			e.failing, e.refused = false, 0
-			e.log.Info("analytics feed recovered", "status", status)
+			e.log.Info("feed recovered", "status", status)
 		}
 		e.sent.Add(uint64(len(events)))
 		return true
@@ -396,22 +396,22 @@ func (e *Emitter) send(final bool) (ok bool) {
 	case status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge:
 		// Trakk answered and refused this batch, not the feed: no pause.
 		e.backoff, e.resumeAt = 0, time.Time{}
-		e.noteFailure(err, "batch dropped", status, 0)
+		e.noteFailure(err, "dropped", status, 0)
 		e.take(n)
 		e.failed.Add(uint64(len(events)))
 		return true
 	case retryable(status):
-		what := "batch held for a retry"
+		batch := "held for a retry"
 		if final {
-			what = "batch dropped"
+			batch = "dropped"
 		}
-		e.noteFailure(err, what, 0, e.pause(retryAfter))
+		e.noteFailure(err, batch, 0, e.pause(retryAfter))
 		for i := range events {
 			events[i].tried = true
 		}
 	default:
 		// The pause is in place before a counter moves: whoever sees the counter sees the pause.
-		e.noteFailure(err, "batch dropped", status, e.pause(0))
+		e.noteFailure(err, "dropped", status, e.pause(0))
 		e.take(n)
 		e.failed.Add(uint64(len(events)))
 	}
@@ -435,8 +435,8 @@ func (e *Emitter) pause(retryAfter time.Duration) time.Duration {
 
 // noteFailure logs the first failure of a run at warn and the rest at debug: a dead Trakk must not flood the app's
 // log. A refusal (its status; 0 for none) warns the first time too: it needs a hand, and Trakk may have been away
-// before it.
-func (e *Emitter) noteFailure(err error, what string, refusal int, pause time.Duration) {
+// before it. batch is what became of the batch.
+func (e *Emitter) noteFailure(err error, batch string, refusal int, pause time.Duration) {
 	lvl := slog.LevelDebug
 	if !e.failing || refusal != 0 && refusal != e.refused {
 		lvl = slog.LevelWarn
@@ -445,7 +445,7 @@ func (e *Emitter) noteFailure(err error, what string, refusal int, pause time.Du
 	if refusal != 0 {
 		e.refused = refusal
 	}
-	e.log.Log(context.Background(), lvl, "analytics feed send failed, "+what, "err", err, "pause", pause)
+	e.log.Log(context.Background(), lvl, "feed send failed", "batch", batch, "err", err, "pause", pause)
 }
 
 // post sends one batch. It returns the status and the Retry-After the answer asked for, if any.
@@ -491,9 +491,9 @@ func (e *Emitter) logStats(final bool) {
 		return
 	}
 	e.lastLogged = s
-	msg := "analytics feed"
+	msg := "feed totals"
 	if final {
-		msg = "analytics feed stopped"
+		msg = "feed stopped"
 	}
 	e.log.Info(msg, "sent", s.Sent, "dropped", s.Dropped, "failed", s.Failed)
 }

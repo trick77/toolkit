@@ -843,8 +843,8 @@ func TestEmitterLogs(t *testing.T) {
 	waitFor(t, "the recovery", func() bool { return e.Stats().Sent == 1 })
 	shutdown(t, e)
 	out := buf.String()
-	for _, want := range []string{"analytics feed send failed", "status 401", "analytics feed recovered",
-		"analytics feed stopped", "sent=1", "failed=1"} {
+	for _, want := range []string{`msg="feed send failed" area=analytics batch=dropped err="status 401"`,
+		`msg="feed recovered" area=analytics`, `msg="feed stopped" area=analytics`, "sent=1", "failed=1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
