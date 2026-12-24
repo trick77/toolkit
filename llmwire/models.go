@@ -74,8 +74,8 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelEntry, []Warning, error
 		pages    int
 	)
 	failed := func(err error) ([]ModelEntry, []Warning, error) {
-		c.log.Warn("llmwire models listing failed", "error", Truncate(c.redact(err.Error()), maxLoggedError),
-			"pages", pages, "headers_ms", timing.Headers.Milliseconds(), "total_ms", timing.Total.Milliseconds())
+		c.log.Warn("models listing failed", "err", Truncate(c.redact(err.Error()), maxLoggedError),
+			"pages", pages, "headers", timing.Headers, "total", timing.Total)
 		return nil, nil, err
 	}
 	// Anthropic's listing is paged (has_more, last_id; 20 rows unless asked).
@@ -134,8 +134,8 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelEntry, []Warning, error
 	// Not a model call: it goes through no plan, carries no usage and would
 	// only pollute the per-model stats, so it reports on its own line rather
 	// than through finish.
-	c.log.Debug("llmwire models listed", "models", len(entries), "warnings", len(warnings), "pages", pages,
-		"headers_ms", timing.Headers.Milliseconds(), "total_ms", timing.Total.Milliseconds())
+	c.log.Debug("models listed", "count", len(entries), "warning_count", len(warnings), "pages", pages,
+		"headers", timing.Headers, "total", timing.Total)
 	return entries, warnings, nil
 }
 

@@ -142,8 +142,8 @@ when nil, so the line is JSON or text as the process already logs) gets one
 line per call: what went on the wire (message and tool counts, cap, sampling,
 reasoning), what came back (`finish_reason`, content and reasoning lengths,
 tool calls), tokens per lane (input, cache read, cache write, output,
-reasoning), `cost_usd` with its provenance, `headers_ms`/`first_data_ms`/
-`total_ms`, output tokens per second, warnings. Debug when it worked; Warn
+reasoning), `cost_usd` with its provenance, the durations `headers`/
+`first_data`/`total`, output tokens per second, warnings. Debug when it worked; Warn
 when it failed (with the bound or status that ended it) or when the answer
 needs a look: cut by the output cap, empty on a `stop`, no usage reported.
 `Client.Stats()` returns the same figures summed per model since `New`, with

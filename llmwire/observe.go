@@ -13,10 +13,10 @@ import (
 // summary, so the two never disagree about what happened.
 //
 // The line is Debug on success, Warn on failure and on a named anomaly. Keys
-// are flat and durations are integer milliseconds: a JSON handler prints a
-// time.Duration as nanoseconds and a text handler as "1.2s", which would be
-// two different fields in two deployments of the same binary. Never the
-// prompt, the answer or the key: text lengths and the key's variable name.
+// are flat and durations are time.Duration, rendered by the application's
+// handler: ship's ECS one writes them as <key>_ms, a text handler as "1.2s".
+// Never the prompt, the answer or the key: text lengths and the key's
+// variable name.
 
 // maxLoggedError bounds the error text on a failed line.
 const maxLoggedError = 300
@@ -132,8 +132,7 @@ func (c *Client) logCall(s callSummary) {
 		}
 	}
 	t := s.timing
-	attrs = append(attrs, "headers_ms", t.Headers.Milliseconds(),
-		"first_data_ms", t.FirstData.Milliseconds(), "total_ms", t.Total.Milliseconds())
+	attrs = append(attrs, "headers", t.Headers, "first_data", t.FirstData, "total", t.Total)
 	if tps := tokensPerSecond(s); tps > 0 {
 		attrs = append(attrs, "output_tokens_per_s", fmt.Sprintf("%.1f", tps))
 	}
@@ -147,25 +146,25 @@ func (c *Client) logCall(s callSummary) {
 
 	switch {
 	case s.closed:
-		c.log.Debug("llmwire call closed by caller", attrs...)
+		c.log.Debug("call closed by caller", attrs...)
 		return
 	case s.err != nil:
 		// Bounded: a shape error quotes a slice of the body, and a body in an
 		// off shape can be the answer. Enough to name the failure, not to
 		// read what the model said.
-		attrs = append(attrs, "error", Truncate(c.redact(s.err.Error()), maxLoggedError))
+		attrs = append(attrs, "err", Truncate(c.redact(s.err.Error()), maxLoggedError))
 		var rl *RateLimitError
 		var api *APIError
 		switch {
 		case errors.As(s.err, &rl):
-			attrs = append(attrs, "status", rl.StatusCode, "retry_after_ms", rl.RetryAfter.Milliseconds())
+			attrs = append(attrs, "status", rl.StatusCode, "retry_after", rl.RetryAfter)
 		case errors.As(s.err, &api) && api.StatusCode > 0:
 			attrs = append(attrs, "status", api.StatusCode)
 		case errors.As(s.err, &api):
 			// An error object under a 200 has no status of its own.
 			attrs = append(attrs, "status", 200, "in_band_error", true)
 		}
-		c.log.Warn("llmwire call failed", attrs...)
+		c.log.Warn("call failed", attrs...)
 		return
 	}
 	// Anomalies: a call that worked on the wire and is still worth a look.
@@ -173,16 +172,16 @@ func (c *Client) logCall(s callSummary) {
 	// different causes and a reader should not have to diff attribute sets.
 	switch {
 	case s.finishReason == "length":
-		c.log.Warn("llmwire answer truncated by the output cap", attrs...)
+		c.log.Warn("answer truncated by the output cap", attrs...)
 	case s.kind != "embed" && s.content == 0 && s.toolCalls == 0 && s.finishReason == "stop":
-		c.log.Warn("llmwire answer empty", attrs...)
+		c.log.Warn("answer empty", attrs...)
 	case s.kind != "embed" && !u.Reported():
 		// Embed sums batches by hand and only marks the sum reported when
 		// every batch carried an input lane; a total_tokens-only endpoint is
 		// accounted on the wire and would read as unaccounted here.
-		c.log.Warn("llmwire call unaccounted, no usage reported", attrs...)
+		c.log.Warn("call unaccounted, no usage reported", attrs...)
 	default:
-		c.log.Debug("llmwire call", attrs...)
+		c.log.Debug("call finished", attrs...)
 	}
 }
 
