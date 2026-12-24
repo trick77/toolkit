@@ -32,10 +32,10 @@ func TestChat_logsTheCallWithoutItsText(t *testing.T) {
 	if strings.Count(got, "\n") != 1 {
 		t.Fatalf("want one line, got:\n%s", got)
 	}
-	wantAll(t, got, `level=DEBUG msg="llmwire call"`, "kind=chat", "model=glm-5.3-flash",
+	wantAll(t, got, `level=DEBUG msg="call finished" component=llmwire`, "kind=chat", "model=glm-5.3-flash",
 		"messages=1", "reasoning=low", "finish_reason=stop", "content_chars=5", "reasoning_chars=7",
 		"usage_reported=true", "input_tokens=258", "cache_read_tokens=192", "output_tokens=100",
-		"reasoning_tokens=40", "cost_usd=0.000066", "cost_provenance=from-table", "total_ms=")
+		"reasoning_tokens=40", "cost_usd=0.000066", "cost_provenance=from-table", " total=")
 	for _, leak := range []string{"secret", "hello", "thought"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("%q reached the log: %s", leak, got)
@@ -51,16 +51,16 @@ func TestChat_anomaliesAreNamedWarnings(t *testing.T) {
 	}{
 		{"length", `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
-			`level=WARN msg="llmwire answer truncated by the output cap"`},
+			`level=WARN msg="answer truncated by the output cap"`},
 		{"empty", `{"choices":[{"finish_reason":"stop","message":{"content":""}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":0}}`,
-			`level=WARN msg="llmwire answer empty"`},
+			`level=WARN msg="answer empty"`},
 		{"tool call only", `{"choices":[{"finish_reason":"tool_calls","message":{"content":"",
 			"tool_calls":[{"id":"1","type":"function","function":{"name":"f","arguments":"{}"}}]}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
-			`level=DEBUG msg="llmwire call"`},
+			`level=DEBUG msg="call finished"`},
 		{"no usage", `{"choices":[{"finish_reason":"stop","message":{"content":"x"}}]}`,
-			`level=WARN msg="llmwire call unaccounted, no usage reported"`},
+			`level=WARN msg="call unaccounted, no usage reported"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,8 +89,8 @@ func TestChatStream_logsTheBoundThatFired(t *testing.T) {
 	if _, err := s.Collect(nil); !errors.Is(err, ErrStreamIdle) {
 		t.Fatalf("err = %v, want the idle bound", err)
 	}
-	wantAll(t, buf.String(), `level=WARN msg="llmwire call failed"`, "kind=chat_stream",
-		"error=\"llmwire: stream idle for 500ms\"", "total_ms=", "content_chars=3")
+	wantAll(t, buf.String(), `level=WARN msg="call failed"`, "kind=chat_stream",
+		" err=\"llmwire: stream idle for 500ms\"", " total=", "content_chars=3")
 }
 
 // A non-2xx is a Warn with the status; a 429 adds the retry hint.
@@ -100,7 +100,7 @@ func TestChat_logsTheStatus(t *testing.T) {
 	if _, _, err := c.Chat(context.Background(), hiRequest()); err == nil {
 		t.Fatal("want an error")
 	}
-	wantAll(t, buf.String(), `level=WARN msg="llmwire call failed"`, "status=429", "retry_after_ms=")
+	wantAll(t, buf.String(), `level=WARN msg="call failed"`, "status=429", "retry_after=")
 }
 
 // Stats sum every finished call, failures counted apart, and the copy handed
@@ -151,7 +151,7 @@ func TestChat_renderFailureIsLoggedAndCounted(t *testing.T) {
 	if _, _, err := c.Chat(context.Background(), req); err == nil {
 		t.Fatal("a channel in ExtraBody marshalled")
 	}
-	wantAll(t, buf.String(), "llmwire call failed", `model=glm-5.3-flash`, "warnings=")
+	wantAll(t, buf.String(), `msg="call failed"`, `model=glm-5.3-flash`, "warnings=")
 	if st := c.Stats().Models["glm-5.3-flash"]; st.Calls != 1 || st.Errors != 1 {
 		t.Errorf("stats = %+v, want one call, one error", st)
 	}
@@ -167,7 +167,7 @@ func TestChat_dialFailureCarriesTiming(t *testing.T) {
 	}
 	// stepClock advances one second per reading: start, then the reading
 	// after Do failed, so the failed dial reports a one-second wait.
-	wantAll(t, buf.String(), "llmwire call failed", "headers_ms=1000", "total_ms=1000")
+	wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
 }
 
 func TestRawStream_dialFailureCarriesTiming(t *testing.T) {
@@ -190,7 +190,7 @@ func TestChatStream_dialFailureCarriesTiming(t *testing.T) {
 	if _, _, err := c.ChatStream(context.Background(), hiRequest()); err == nil {
 		t.Fatal("a dial to port 1 succeeded")
 	}
-	wantAll(t, buf.String(), "llmwire call failed", "headers_ms=1000", "total_ms=1000")
+	wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
 }
 
 func TestEmbed_dialFailureCarriesTiming(t *testing.T) {
@@ -200,5 +200,5 @@ func TestEmbed_dialFailureCarriesTiming(t *testing.T) {
 	if err == nil {
 		t.Fatal("a dial to port 1 succeeded")
 	}
-	wantAll(t, buf.String(), "llmwire call failed", "headers_ms=1000", "total_ms=1000")
+	wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
 }

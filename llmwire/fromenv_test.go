@@ -359,10 +359,8 @@ func TestFromEnv_logsItsSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"model=mimo-v2.6-pro", "provider=mimo", "base_url=https://token-plan-sgp.xiaomimimo.com/v1",
-		"api_key=LLMWIRE_MIMO_API_KEY", "emulate_opencode=true",
-		// Integer ms: a raw Duration prints "1m0s" here and nanoseconds under
-		// a JSON handler.
-		"header_timeout_ms=60000", "idle_timeout_ms=90000", "call_timeout_ms=900000",
+		`msg="client configured" component=llmwire`, "api_key=LLMWIRE_MIMO_API_KEY", "emulate_opencode=true",
+		"header_timeout=1m0s", "idle_timeout=1m30s", "call_timeout=15m0s",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)

@@ -238,8 +238,9 @@ func New(cfg Config) *Client {
 		cap:       cfg.CallTimeout,
 		now:       cfg.Now,
 		registry:  cfg.Registry,
-		log:       cfg.Logger,
-		stats:     &stats{},
+		// component, not area: the caller's logger often carries an area.
+		log:   cfg.Logger.With("component", "llmwire"),
+		stats: &stats{},
 	}
 	if cfg.EmulateOpenCode {
 		c.session = newSession(cfg.Now)
@@ -466,7 +467,7 @@ func (c *Client) logSettings(model string, p *Profile, keyVar string) {
 	case c.apiKey != "":
 		key = "config"
 	}
-	c.log.Info("llmwire client",
+	c.log.Info("client configured",
 		"model", model,
 		"wire_model", p.WireModelID,
 		"gateway", p.Gateway,
@@ -475,9 +476,9 @@ func (c *Client) logSettings(model string, p *Profile, keyVar string) {
 		"api_key", key,
 		"emulate_opencode", c.session != nil,
 		"user_agent", c.userAgent,
-		"header_timeout_ms", c.header.Milliseconds(),
-		"idle_timeout_ms", c.idle.Milliseconds(),
-		"call_timeout_ms", c.cap.Milliseconds(),
+		"header_timeout", c.header,
+		"idle_timeout", c.idle,
+		"call_timeout", c.cap,
 	)
 }
 
@@ -760,7 +761,7 @@ func (c *Client) newRequest(ctx context.Context, method, route string, body []by
 		case rotated:
 			// Said only when the new id is the one going out: a pinned id
 			// makes the rotation invisible to the host.
-			c.log.Debug("llmwire session rotated", "session_id", id, "idle_gap", sessionIdleRotation.String())
+			c.log.Debug("session rotated", "session_id", id, "idle_gap", sessionIdleRotation)
 		}
 		req.Header.Set(HeaderSessionID, id)
 		req.Header.Set(HeaderSessionAffinity, id)

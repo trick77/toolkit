@@ -255,7 +255,7 @@ func TestDecide_ErrorsAreTyped(t *testing.T) {
 			if tc.status == 400 && (apiErr.Code != "invalid_value" || apiErr.Param != "questions") {
 				t.Errorf("api error = %+v", apiErr)
 			}
-			wantAll(t, buf.String(), `msg="llmwire call failed"`, "kind=decide", "gateway_call_id=call-9")
+			wantAll(t, buf.String(), `msg="call failed"`, "kind=decide", "gateway_call_id=call-9")
 			if n := len(srv.requests()); n != 1 {
 				t.Errorf("%d requests; a failure is never retried", n)
 			}
@@ -398,8 +398,8 @@ func TestDecide_HonoursTheCallerContext(t *testing.T) {
 // not an answer, on success and on a mismatch alike.
 func TestDecide_LogsNoText(t *testing.T) {
 	for body, want := range map[string]string{
-		decideReply(predicateAnswer, choiceAnswer, scoreAnswer): `level=DEBUG msg="llmwire call"`,
-		decideReply(predicateAnswer, scoreAnswer, choiceAnswer): `msg="llmwire call failed"`,
+		decideReply(predicateAnswer, choiceAnswer, scoreAnswer): `level=DEBUG msg="call finished"`,
+		decideReply(predicateAnswer, scoreAnswer, choiceAnswer): `msg="call failed"`,
 	} {
 		c, buf := capture(t, Config{BaseURL: jsonServer(t, 200, body).URL})
 		_, _, _ = c.Decide(context.Background(), decideRequest())
