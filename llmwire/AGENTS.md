@@ -6,6 +6,15 @@
 `gpt-5.5-pro` differ. Unknown id errors: a typo must not become a capability
 downgrade. Fully resolved at load: no call-site defaults.
 
+- `latest:` names a line without its version (`claude-opus`) and points at its
+  newest **probed** profile. Owner: clients name no version and get the newest,
+  "in der Regel sind versionen kompatibel"; a named version stays pinned. The
+  table moves only with a new measured entry, never on a vendor's listing: a
+  live "newest" would run a version no probe saw, at a rate no table has.
+  `TestProbe_LatestIsTheVendorsNewest` says when a line fell behind.
+  Never in a gateway list: a deployment is one version, a line would rebind
+  it to the next profile with a release.
+
 - `EnabledByDefault` and `CanBeDisabled` are **separate bools**. Never infer
   "cannot disable" from a missing `none` (models.dev has `glm-5.3-flash` wrong this way).
 - `budget_param` exists because a guessed key is ignored silently.
@@ -27,7 +36,7 @@ downgrade. Fully resolved at load: no call-site defaults.
 - Tool loops append `resp.Assistant()`, never a rebuilt turn (encrypted
   reasoning on Responses, signed thinking on Messages). A caller that edits
   the history (system, tools, an earlier turn) sends it without ResponseItems:
-  claude-fable-5-2 refuses a signed block replayed after an edit. Read the head comment of
+  claude-fable-5-2 and claude-opus-5-6 refuse a signed block replayed after an edit. Read the head comment of
   `responses.go`, `messages.go`, `stream.go` before touching them.
 - Decisions: a missing answer must not read as probability 0 → pointers on `Answer`,
   any mismatch refuses the reply. Errors give positions only (logged).

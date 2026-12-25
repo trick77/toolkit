@@ -20,7 +20,7 @@ import (
 
 // messagesModels are the profiles every Messages probe runs against, one
 // subtest each: -run 'Probe_Messages.*/claude-fable-5-2' probes one model.
-var messagesModels = []string{"claude-opus-5-5", "claude-fable-5-2"}
+var messagesModels = []string{"claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2"}
 
 // eachMessagesModel runs fn once per model in messagesModels, as a subtest.
 func eachMessagesModel(t *testing.T, fn func(t *testing.T, model string)) {
@@ -540,6 +540,12 @@ func TestProbe_MessagesStreamFrames(t *testing.T) {
 				if ev.Delta.Type != "" {
 					key += "/" + ev.Delta.Type
 				}
+				// An empty thinking_delta is a heartbeat in a frame's
+				// clothes: counted apart, it says whether the thinking
+				// itself streams.
+				if ev.Delta.Type == "thinking_delta" && ev.Delta.Thinking == "" {
+					key += "(empty)"
+				}
 				counts[key]++
 				now := time.Now()
 				if ev.Type == "ping" {
@@ -586,6 +592,48 @@ func TestProbe_MessagesModelsListing(t *testing.T) {
 	})
 }
 
+// TestProbe_LatestIsTheVendorsNewest says when a line in the latest: table
+// has fallen behind: the listing gives every model its line and its date, so
+// a newer model of the line a table entry points into is a profile to
+// onboard. Free: the listing costs nothing. A failure here is that reminder,
+// not a defect; the table never moves to a model that was not probed.
+func TestProbe_LatestIsTheVendorsNewest(t *testing.T) {
+	type listed struct {
+		Line      string    `json:"line"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	reg := Default()
+	for _, name := range sortedKeys(reg.latest) {
+		target := reg.latest[name]
+		if p, _ := reg.Lookup(target); p == nil || p.Provider != "anthropic" {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			entries, _, err := messagesClient(t, target).ListModels(context.Background())
+			if err != nil {
+				t.Fatalf("FINDING listing failed: %v", err)
+			}
+			meta := map[string]listed{}
+			for _, e := range entries {
+				var m listed
+				_ = json.Unmarshal(e.Raw, &m)
+				meta[e.ID] = m
+			}
+			mine, ok := meta[target]
+			if !ok || mine.Line == "" {
+				t.Fatalf("FINDING %s is not in the listing with a line (%+v)", target, mine)
+			}
+			for id, m := range meta {
+				if m.Line == mine.Line && m.CreatedAt.After(mine.CreatedAt) {
+					t.Errorf("FINDING line %q: %s (%s) is newer than %s (%s); onboard it, then move latest.%s",
+						mine.Line, id, m.CreatedAt.Format(time.DateOnly), target, mine.CreatedAt.Format(time.DateOnly), name)
+				}
+			}
+			t.Logf("line %q: %s is the newest listed", mine.Line, target)
+		})
+	}
+}
+
 // TestProbe_MessagesEditedHistory: what a caller that edits the conversation
 // between rounds gets. A replayed signed turn after the system prompt changed
 // (a client appending a directive, hoisted into the top-level system) is the
@@ -594,12 +642,29 @@ func TestProbe_MessagesModelsListing(t *testing.T) {
 func TestProbe_MessagesEditedHistory(t *testing.T) {
 	eachMessagesModel(t, func(t *testing.T, model string) {
 		c := messagesClient(t, model)
-		req := ChatRequest{Tools: []Tool{weatherTool}, Reasoning: ReasoningEffort("high"), MaxTokens: ptr(4000),
+		// Arithmetic, so the model thinks: "which Swiss city is the capital"
+		// drew no thinking block from claude-opus-5-6 at high.
+		req := ChatRequest{Tools: []Tool{weatherTool}, Reasoning: ReasoningEffort("high"), MaxTokens: ptr(8000),
 			Messages: []Message{System("You are a terse assistant."),
-				User("Think briefly about which Swiss city is the capital, then call get_weather for it.")}}
+				User("Think carefully first: take the number of cantons in Switzerland, multiply by the number " +
+					"of letters in its capital, subtract 70. If the result is even, the city is Bern, otherwise " +
+					"Basel. Then call get_weather for that city. Do not answer in prose.")}}
 		r1, _, err := messagesChat(t, c, model, req)
 		if err != nil || len(r1.ToolCalls) != 1 {
 			t.Fatalf("round 1: %v %+v", err, r1)
+		}
+		// Without a signed block in round 1 there is nothing for the check
+		// to refuse, and an acceptance below says nothing.
+		signed := 0
+		for _, item := range r1.ResponseItems {
+			var blk struct{ Type, Signature string }
+			if json.Unmarshal(item, &blk) == nil && blk.Type == "thinking" && blk.Signature != "" {
+				signed++
+			}
+		}
+		t.Logf("round 1: %d signed thinking block(s), %d thinking tokens", signed, Tokens(r1.Usage.Output.Reasoning))
+		if signed == 0 {
+			t.Skipf("INCONCLUSIVE: round 1 carried no signed thinking block")
 		}
 		result := ToolResult(r1.ToolCalls[0].ID, `{"temp_c":14}`)
 		edited := []Message{System("You are a terse assistant. Answer in German."), req.Messages[1]}

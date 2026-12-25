@@ -443,6 +443,68 @@ endpoint's 400 comes back as that APIError.
 
 Not measured: vision, parallel tool calls, a stop sequence.
 
+### `claude-opus-5-6`
+
+Measured on 2026-12-25 against `api.anthropic.com/v1`, `anthropic-version:
+2026-10-21`, through `FromEnv`: the `Messages*` probes' `claude-opus-5-6`
+subtests. 46 calls; the meter read $0.88, every input token at the dearest
+lane.
+
+| bit | value | probe |
+|---|---|---|
+| `reasoning.effort_values` | **low, medium, high, xhigh, max**; `none` and `minimal` a 400 | `MessagesEffortLadder` |
+| `reasoning.can_be_disabled` | **false**: `thinking.type` `disabled` and `enabled` a 400 | `MessagesRefusals` |
+| `temperature` / `top_p` | **unsupported**: "Extra inputs are not permitted", 400 | `MessagesRefusals` |
+| `tool_choice_values` | **auto, none**: `any` and `tool` a 400 | `MessagesRefusals` |
+| `json_schema` | **true**, the reply parsed | `MessagesStructuredOutput` |
+| usage containment | **cache BESIDE input_tokens**: 11215 written, then read, priced 0.056171 and 0.002339 USD | `MessagesCacheContainment` |
+| `limits` | **1,000,000 / 128,000**, from the models listing | `MessagesModelsListing` |
+| `assistant_prefill` | **false**, the same 400 as 5.5 | `MessagesConversationShapes` |
+| `mid_conversation_system` | **true**: accepted in place, the cached prefix read back whole | `MessagesSystemInPlace` |
+| uncapped call | **accepted** at `max_tokens` 128000, non-streamed | `MessagesBasics` |
+
+**Against `claude-opus-5-5`: the same on every probed bit, three things
+moved.**
+
+- **A refusal after the thinking.** The `MessagesStreamFrames` counting prompt
+  ("How many integers n between 1 and 2000 make n^2+n+41 composite?") thought
+  for 22s and ended on `stop_reason: "refusal"`, `stop_details` category
+  `cryptanalysis`, no answer (28s on a second run, the same end). On 5.5 the
+  same prompt thought to the cap. It comes back as finish reason
+  `content_filter`.
+- **The thinking does not stream.** Every `thinking_delta` of that think was
+  EMPTY (18 of 18 on the second run, longest gap 2.8s, one ping): no
+  reasoning event reaches the caller while the model thinks, where 5.5 and
+  Fable stream the summary. The empty frames re-arm the idle guard, kept so
+  on purpose: with them ignored like a ping, every think longer than the
+  idle timeout would be cut. The cost: a stalled model that kept sending
+  them is ended by `CallTimeout`, not by the idle guard.
+- **The `disabled` refusal names the way out**: `"thinking.type.disabled" is
+  not supported for this model. Use "thinking.type.adaptive" and to minimize
+  thinking, set "output_config.effort" to "low".`
+- **A trivial prompt thinks only at `max`** (36 characters of summary), as on
+  5.5 (30 tokens there).
+
+**The history check** (`MessagesEditedHistory`, `MessagesSignedJoins`): a
+signed turn replayed after the system prompt changed is REFUSED, as on
+`claude-fable-5-2`: 400 `invalid_request_error`, "Invalid `signature` in
+`thinking` block. The block is bound to a different conversation. […] The
+`system` prompt differs from the one this block was created with." The same
+edit with the assistant turn rebuilt without its thinking block is accepted.
+A signed turn sent twice is the 400 Opus 5.5 gives. A first run logged the
+edit as accepted: its prompt drew no thinking block at `high`, so there was
+nothing to refuse; the probe now skips as inconclusive without a signed block
+in round 1.
+
+The conversation shapes answer as on 5.5, verbatim. The models listing gives
+every entry a `line` ("opus") and `created_at`, which is what
+`TestProbe_LatestIsTheVendorsNewest` reads.
+
+Not measured: vision, parallel tool calls, a deep pass to completion, an
+`overhead`, `schema_enforcement_failed` (skill reference: a constrained reply
+can stop on it under a 200; it comes back as `ErrSchemaEnforcement`, the reply
+withheld).
+
 ### `claude-fable-5-2`
 
 Measured on 2026-11-13 against `api.anthropic.com/v1`, `anthropic-version:

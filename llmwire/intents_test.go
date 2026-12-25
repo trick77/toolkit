@@ -182,6 +182,7 @@ func TestReasoningIntents_ShippedProfiles(t *testing.T) {
 		{"gpt-6.2-sol", "low", "medium", "high"},
 		// Always thinks: the floor is low.
 		{"claude-opus-5-5", "low", "medium", "high"},
+		{"claude-opus-5-6", "low", "medium", "high"},
 		{"claude-fable-5-2", "low", "medium", "high"},
 		// none measured refused: the floor is low. Deep sits above the
 		// default (high), never below it.

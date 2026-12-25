@@ -518,6 +518,10 @@ func messagesFinish(reason string, calls int) string {
 	}
 }
 
+// stopSchemaEnforcement is the stop_reason of a constrained reply that broke
+// its schema (claude-opus-5-6 and later; NOT measured, skill reference).
+const stopSchemaEnforcement = "schema_enforcement_failed"
+
 // checkAnswered refuses a turn with no stop_reason, which no finished message
 // lacks (a proxy's bare {} under a 200 reads exactly so), and one with no
 // text, no call and a clean stop: an empty success in all but name.
@@ -529,6 +533,13 @@ func checkAnswered(redact redactor, t turn, raw []byte) error {
 	if len(t.calls) == 0 && t.content == "" && t.finish == "stop" {
 		return fmt.Errorf("llmwire: %w: message carried no answer and no error (body: %s)",
 			ErrResponseShape, bodySnippet(redact, raw))
+	}
+	// An error, not a finish reason for the caller to remember: the reply
+	// reads like an answer, and a loop keyed on ToolCalls would run a call
+	// whose arguments break its schema.
+	if t.finish == stopSchemaEnforcement {
+		return fmt.Errorf("llmwire: %w: the reply does not match the schema it was constrained to; "+
+			"discard it and send the request again", ErrSchemaEnforcement)
 	}
 	return nil
 }
@@ -762,6 +773,9 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 					emit(streamEvent{kind: evContent, text: ev.Delta.Text})
 				}
 			case "thinking_delta":
+				// claude-opus-5-6 sends these EMPTY for the whole think
+				// (measured, 18 of 18). They re-armed the guard above, on
+				// purpose: nothing else arrives while it thinks.
 				if ev.Delta.Thinking != "" {
 					sb.thinking.WriteString(ev.Delta.Thinking)
 					emit(streamEvent{kind: evReasoning, text: ev.Delta.Thinking})

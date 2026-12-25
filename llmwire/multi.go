@@ -51,7 +51,12 @@ func FromEnvModels(cfg Config, models ...string) (*Client, error) {
 			return nil, err
 		}
 	}
-	ids := slices.Clone(models)
+	// By profile id: a line named without its version and the version it
+	// stands for are one model, whichever the caller and its requests say.
+	ids := make([]string, len(models))
+	for i, m := range models {
+		ids[i] = reg.canonical(m)
+	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 
@@ -181,7 +186,7 @@ func (e *ModelNotConfiguredError) Error() string {
 
 // checkServes refuses a model outside the client's list, where it has one.
 func (c *Client) checkServes(model string) error {
-	if c.serving == nil || c.serving[model] {
+	if c.serving == nil || c.serving[c.registry.canonical(model)] {
 		return nil
 	}
 	return &ModelNotConfiguredError{Model: model, Configured: sortedKeys(c.serving)}
@@ -199,7 +204,7 @@ func (c *Client) ForModel(model string) (*Client, error) {
 	if c.routes == nil {
 		return c, nil
 	}
-	return c.routes[model], nil
+	return c.routes[c.registry.canonical(model)], nil
 }
 
 // errSeveralHosts is a host-level call on a client that has several.

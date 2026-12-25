@@ -60,6 +60,17 @@ providers:
   # required.
   litellm: {}
 
+# A model line named without its version, and the profile a caller who says
+# only that gets: the newest one measured here. An application that names the
+# line moves to the next version with a release of this library and no change
+# of its own (owner: versions are compatible as a rule); one that names a
+# version keeps it. Never a version that was not probed: a line moves when its
+# new entry is in, not when the vendor ships.
+latest:
+  claude-opus: claude-opus-5-6
+  claude-fable: claude-fable-5-2
+  grok: grok-4.7
+
 profiles:
   # ---------------------------------------------------------------------------
   # Z.ai, general (pay-as-you-go) host. NOT the Coding Plan host, which is
@@ -1586,6 +1597,132 @@ profiles:
       thinking blocks go back each round. No forced tool choice, no
       temperature or top_p, no json_object. Caching is opt-in through
       ChatRequest.Cache. messages.go head comment.
+
+  # ---------------------------------------------------------------------------
+  # Anthropic, its own API. Sources: the claude-api skill reference for
+  # claude-opus-5-6 (cached 2026-12-10) and the models listing. MEASURED
+  # 2026-12-25 on api.anthropic.com, the Messages* probes' claude-opus-5-6
+  # subtests (eval_messages_test.go, FINDINGS.md). Nothing here is carried
+  # over from claude-opus-5-5: a bit is measured again or says it is not.
+  # ---------------------------------------------------------------------------
+  - id: claude-opus-5-6
+    display_name: Claude Opus 5.6
+    endpoint: chat
+    wire_api: messages
+    wire_model_id: claude-opus-5-6
+    provider: anthropic
+    verified: measured
+
+    # MEASURED: max_tokens honoured, a non-streamed call at 128000 accepted.
+    max_tokens_param: max_tokens
+
+    # MEASURED: low, medium, high, xhigh and max accepted; none and minimal a
+    # 400 ("output_config.effort: Input should be 'low', 'medium', 'high',
+    # 'xhigh' or 'max'"); thinking.type disabled a 400 ("Use
+    # \"thinking.type.adaptive\" and to minimize thinking, set
+    # \"output_config.effort\" to \"low\"."), enabled with budget_tokens a
+    # 400 too. ReasoningMinimal resolves to low. default_effort NOT measured,
+    # skill reference.
+    reasoning:
+      supported: true
+      enabled_by_default: true
+      can_be_disabled: false
+      control: effort
+      effort_values: [low, medium, high, xhigh, max]
+      default_effort: medium
+      # NOT measured, a choice: the documented default.
+      balanced: medium
+      # NOT measured, a choice: one above balanced, as on the other Claude
+      # profiles.
+      deep: high
+      # overhead ABSENT, not measured.
+
+    # MEASURED: temperature and top_p each a 400, "Extra inputs are not
+    # permitted".
+    temperature:
+      supported: false
+    top_p:
+      supported: false
+
+    # MEASURED: tool_choice any and tool a 400, "tool_choice: type \"tool\"
+    # and \"any\" are not supported for this model.", so required and a named
+    # function relax to auto with a warning. The tool loop with a thinking
+    # replay measured accepted, streamed and not, so was a hand-built tool
+    # turn with no thinking block. Parallel calls NOT measured.
+    tools:
+      supported: true
+      format: native
+      tool_choice_values: [auto, none]
+      supports_forced_choice: false
+      supports_parallel: true
+
+    # MEASURED: output_config.format json_schema, the reply parsed. No
+    # json_object mode. NOT measured, skill reference: a constrained reply can
+    # stop with schema_enforcement_failed, an HTTP 200 whose content and tool
+    # calls must be discarded; it comes back as ErrSchemaEnforcement, never as
+    # an answer.
+    output:
+      json_object: false
+      json_schema: true
+      strict_schema: true
+
+    # MEASURED: usage on message_start and message_delta unasked. The thinking
+    # does NOT stream: a think at high sent 18 thinking_delta frames, every one
+    # empty, at most 2.8s apart, one ping in 28s. No reasoning event reaches
+    # the caller meanwhile. The empty frames re-arm the idle guard: ignored
+    # like a ping, a think longer than the idle timeout would be cut.
+    streaming:
+      supported: true
+      needs_include_usage: false
+      accepts_stream_options: false
+
+    # MEASURED, the models listing: max_input_tokens 1000000, max_tokens 128000.
+    limits:
+      context: 1000000
+      max_output: 128000
+
+    # NOT measured, model overview: text and image in, text out.
+    vision: true
+
+    # MEASURED: a request ending on an assistant turn is a 400, "This model
+    # does not support assistant message prefill. The conversation must end
+    # with a user message."
+    assistant_prefill: false
+
+    # MEASURED, MessagesSystemInPlace: a role "system" message inside
+    # messages[] after a tool round was accepted with no warning, and the
+    # cached prefix before it was read back whole (11587 tokens).
+    mid_conversation_system: true
+
+    # Skill reference 2026-12-10: the rates of claude-opus-5-5, base input 4,
+    # cache read 0.20, output 20; the 5-minute cache write at 1.25x. MEASURED
+    # containment: cache writes and reads sit beside input_tokens, and the
+    # table priced an 11215-token write at 0.056171 USD and its read at
+    # 0.002339.
+    cost:
+      input: 4.00
+      cache_read: 0.20
+      cache_write: 5.00
+      output: 20.00
+      source_url: https://platform.claude.com/docs/en/about-claude/pricing
+      verified_on: 2026-12-25
+
+    finish_reasons_extra: [content_filter, pause_turn, model_context_window_exceeded, schema_enforcement_failed]
+
+    notes: >-
+      Answers as claude-opus-5-5 does on every probed bit but three. A safety
+      classifier can end a stream with stop_reason refusal after the thinking
+      has run (MEASURED: a number-theory prompt, 22s in, category
+      "cryptanalysis"); it comes back as finish_reason content_filter with no
+      answer, so check the finish reason before using the content. The
+      thinking does not stream, so a caller sees nothing until the answer. And
+      MEASURED: a signed turn replayed after the system prompt changed is a
+      400 ("bound to a different conversation"), as on claude-fable-5-2: a
+      caller that edits the history sends it without ResponseItems. A
+      constrained reply that breaks its schema is ErrSchemaEnforcement (NOT
+      measured). Needs 30-day data retention on the account (skill reference). A
+      tool loop appends resp.Assistant(). No forced tool choice, no
+      temperature or top_p, no json_object. messages.go head comment.
 
   # ---------------------------------------------------------------------------
   # Anthropic, its own API. Sources: the claude-api skill reference for

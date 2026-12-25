@@ -118,6 +118,23 @@ func TestFromEnvModels_RoutesEachModelToItsProvider(t *testing.T) {
 	}
 }
 
+// A line named without its version and the version it stands for are one
+// model: a client built with either takes requests naming the other.
+func TestFromEnvModels_LineAndItsVersionAreOneModel(t *testing.T) {
+	for built, asked := range map[string]string{"claude-opus": "claude-opus-5-6", "claude-opus-5-6": "claude-opus"} {
+		c, err := FromEnvModels(Config{Lookup: mapLookup(map[string]string{"LLMWIRE_ANTHROPIC_API_KEY": "k"})}, built)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Validate(ChatRequest{Model: asked, Messages: []Message{User("hi")}}); err != nil {
+			t.Errorf("built with %s, asked %s: %v", built, asked, err)
+		}
+		if sub, err := c.ForModel(asked); err != nil || sub == nil {
+			t.Errorf("built with %s, ForModel(%s): %v, %v", built, asked, sub, err)
+		}
+	}
+}
+
 func TestFromEnvModels_RefusesAModelItWasNotGiven(t *testing.T) {
 	srvA, _ := recordingServer(t)
 	srvB, seenB := recordingServer(t)

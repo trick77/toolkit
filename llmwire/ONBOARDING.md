@@ -30,6 +30,10 @@ truth, comment standard) and the head comment of `profiles.yaml`.
   `verified: measured` is a lie until re-probed. Either every probed bit is
   re-measured, or the field is absent (absent = assume nothing, never "assume
   the previous version").
+- **Move the line.** Once the new entry is measured, point its `latest:` line
+  at it (`profiles.yaml`, top): callers that name the line without a version
+  move with the release. Say so in the release note, with what the diff below
+  found.
 - Diff old findings against new and record what moved in the new FINDINGS.md
   section. A version bump that changes `effort_values` or `max_tokens_param` is
   exactly what this file exists to catch.

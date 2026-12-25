@@ -422,6 +422,8 @@ func TestDefault_ShippedRatesMatchTheVendorPages(t *testing.T) {
 		// Pricing page 2026-10-26 (Opus) and the skill reference 2026-11-03
 		// (Fable); cache_write is the 5-minute lane.
 		{id: "claude-opus-5-5", input: 4_000_000_000, cacheRead: 200_000_000, cacheWrite: 5_000_000_000, out: 20_000_000_000, hasOutput: true},
+		// Skill reference 2026-12-10: the rates of claude-opus-5-5.
+		{id: "claude-opus-5-6", input: 4_000_000_000, cacheRead: 200_000_000, cacheWrite: 5_000_000_000, out: 20_000_000_000, hasOutput: true},
 		{id: "claude-fable-5-2", input: 8_000_000_000, cacheRead: 200_000_000, cacheWrite: 10_000_000_000, out: 40_000_000_000, hasOutput: true},
 		// Models page 2026-12-25, under 200k prompt tokens; no write price is
 		// published, a written token bills as input.

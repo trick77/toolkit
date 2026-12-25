@@ -295,6 +295,12 @@ and what to record where. A model's behaviour is never inferred from its name â€
 ids are matched exactly, and an unknown id is an error rather than a silent set
 of defaults.
 
+A model line may be named without its version: `claude-opus`, `claude-fable`,
+`grok`. That is the newest profile of the line (the `latest:` table in
+`profiles.yaml`), so an application naming the line moves to the next version
+with a release of this library; `Profile.ID` says which version answered. Name
+the version (`claude-opus-5-5`) to stay on it.
+
 ```yaml
 - id: mimo-v2.6-pro
   endpoint: chat
