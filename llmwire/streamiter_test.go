@@ -467,9 +467,6 @@ func TestChatStream_AGatewayStreamWithoutTheFieldStaysUnpriced(t *testing.T) {
 			if res.Usage.Cost.Provenance != Unpriced || res.Usage.Cost.NanoUSD != 0 {
 				t.Fatalf("cost = %+v, want unpriced", res.Usage.Cost)
 			}
-			if res.Gateway.ResponseCost != "" {
-				t.Errorf("Gateway.ResponseCost = %q, want empty on a stream", res.Gateway.ResponseCost)
-			}
 		})
 	}
 }

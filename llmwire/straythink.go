@@ -23,11 +23,11 @@ func leakCanApply(req ChatRequest) bool {
 // after the leak keeps its opening. An open tag anywhere but the very start
 // means the pair is quoted text, not a leak, and content is left alone.
 func cutStrayCloseTag(content, reasoning string) (string, string, bool) {
-	i := strings.Index(content, strayCloseTag)
-	if i < 0 {
+	before, after, found := strings.Cut(content, strayCloseTag)
+	if !found {
 		return content, reasoning, false
 	}
-	head := strings.TrimSpace(content[:i])
+	head := strings.TrimSpace(before)
 	// After cutting a leading open tag, any open tag still in the draft is
 	// quoted text. When there was no leading tag the draft IS the head, so
 	// this one test covers both.
@@ -41,5 +41,5 @@ func cutStrayCloseTag(content, reasoning string) (string, string, bool) {
 		}
 		reasoning += draft
 	}
-	return strings.TrimSpace(content[i+len(strayCloseTag):]), reasoning, true
+	return strings.TrimSpace(after), reasoning, true
 }

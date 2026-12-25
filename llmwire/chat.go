@@ -24,7 +24,7 @@ const routeChat = "/chat/completions"
 // gets a working call — which is the point of the tier-3 policy.
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, []Warning, error) {
 	if c.routes != nil {
-		return c.routedChat(ctx, req)
+		return routed(ctx, c, req.Model, req, (*Client).Chat)
 	}
 	pl, warnings, err := c.plan(req, false)
 	if err != nil {
@@ -68,7 +68,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, []Wa
 		if resp != nil {
 			// Answered and billed, though no answer: counted, not returned.
 			sum.usage = resp.Usage
-			sum.usage.Cost, _ = priceCall(pl.profile, resp.Usage, hdr, 200, at)
+			sum.usage.Cost, _ = priceCall(pl.profile, resp.Usage, hdr, at)
 		}
 		return nil, warnings, err
 	}
@@ -93,7 +93,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, []Wa
 		resp.ToolCalls = append(resp.ToolCalls, rec.calls...)
 		warnings = append(warnings, rec.warnings()...)
 	}
-	cost, priceWarnings := priceCall(pl.profile, resp.Usage, hdr, 200, at)
+	cost, priceWarnings := priceCall(pl.profile, resp.Usage, hdr, at)
 	resp.Usage.Cost = cost
 	warnings = append(warnings, priceWarnings...)
 	split, splitWarnings := parseGatewayCost(hdr)
@@ -125,10 +125,8 @@ type wireChatResponse struct {
 				Type     string `json:"type"`
 				Function struct {
 					Name string `json:"name"`
-					// Raw, because a compat server can send the arguments
-					// as an object where the reference sends a string, and
-					// failing a paid-for completion over that shape is the
-					// worst available trade. argumentsText reads both.
+					// Raw: some servers send an object, not a string; see
+					// argumentsText.
 					Arguments json.RawMessage `json:"arguments"`
 				} `json:"function"`
 			} `json:"tool_calls"`
@@ -144,7 +142,6 @@ type wireChatResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-// parseChatResponseWith decodes a completion.
 func parseChatResponseWith(redact redactor, raw json.RawMessage) (*ChatResponse, error) {
 	var w wireChatResponse
 	if err := json.Unmarshal(raw, &w); err != nil {

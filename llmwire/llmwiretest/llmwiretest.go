@@ -2,9 +2,9 @@
 // without pinning what any real model is called, how its knobs are spelled on
 // the wire, or what it costs.
 //
-// It has two parts: a registry holding synthetic profiles (ChatModel,
-// EmbedModel, DecideModel), and Server, an httptest fake of the OpenAI-compatible routes
-// that records every request. A test builds its client on both and asserts on
+// It has two parts: a registry holding synthetic profiles (the *Model
+// constants), and Server, an httptest fake of the routes llmwire speaks that
+// records every request. A test builds its client on both and asserts on
 // intent:
 //
 //	srv := llmwiretest.NewServer(t)
@@ -282,7 +282,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case strings.HasSuffix(req.Path, "/chat/completions"):
-		s.chat(w, req, reply)
+		chat(w, req, reply)
 	case strings.HasSuffix(req.Path, "/responses"):
 		responses(w, req, reply)
 	case strings.HasSuffix(req.Path, "/messages"):
@@ -305,7 +305,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 // synthetic rates, never off a vendor's.
 var usage = map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
 
-func (s *Server) chat(w http.ResponseWriter, req Request, reply string) {
+// sse starts an event stream and returns its frame writer.
+func sse(w http.ResponseWriter) func(v any) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	return func(v any) {
+		raw, _ := json.Marshal(v)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+}
+
+func chat(w http.ResponseWriter, req Request, reply string) {
 	if !req.Stream() {
 		writeJSON(w, map[string]any{
 			"model": req.Model(),
@@ -317,11 +326,7 @@ func (s *Server) chat(w http.ResponseWriter, req Request, reply string) {
 		})
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	frame := func(v any) {
-		raw, _ := json.Marshal(v)
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
-	}
+	frame := sse(w)
 	frame(map[string]any{"model": req.Model(), "choices": []any{map[string]any{"delta": map[string]any{"content": reply}}}})
 	frame(map[string]any{"model": req.Model(), "choices": []any{map[string]any{"delta": map[string]any{}, "finish_reason": "stop"}}, "usage": usage})
 	_, _ = io.WriteString(w, "data: [DONE]\n\n")
@@ -353,11 +358,7 @@ func responses(w http.ResponseWriter, req Request, reply string) {
 		writeJSON(w, response)
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	frame := func(v any) {
-		raw, _ := json.Marshal(v)
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
-	}
+	frame := sse(w)
 	frame(map[string]any{"type": "response.output_text.delta", "output_index": 1, "delta": reply})
 	frame(map[string]any{"type": "response.completed", "response": response})
 }
@@ -389,11 +390,7 @@ func messages(w http.ResponseWriter, req Request, reply string) {
 			"content": []any{thinking, text}, "stop_reason": "end_turn", "usage": usage})
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	frame := func(v any) {
-		raw, _ := json.Marshal(v)
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
-	}
+	frame := sse(w)
 	frame(map[string]any{"type": "message_start", "message": map[string]any{"model": req.Model(),
 		"usage": map[string]any{"input_tokens": 10, "output_tokens": 1}}})
 	frame(map[string]any{"type": "content_block_start", "index": 0, "content_block": thinking})

@@ -22,7 +22,6 @@ import (
 // (temperature: 0 is a legitimate request); and encoding/json sorts map keys, so
 // the output is deterministic for free.
 
-// renderChatBody builds the body for a planned chat request.
 func renderChatBody(pl *wirePlan) ([]byte, error) {
 	req := pl.req
 	body := map[string]any{
@@ -70,7 +69,7 @@ func renderChatBody(pl *wirePlan) ([]byte, error) {
 func putSampling(body map[string]any, pl *wirePlan) {
 	req := pl.req
 	if req.MaxTokens != nil {
-		body[pl.capParam] = *req.MaxTokens
+		body[pl.profile.MaxTokensParam] = *req.MaxTokens
 	}
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
@@ -93,7 +92,6 @@ func putExtra(body, extra map[string]any) {
 	maps.Copy(body, extra)
 }
 
-// renderMessages encodes the conversation.
 func renderMessages(ms []Message) []any {
 	out := make([]any, 0, len(ms))
 	for _, m := range ms {
@@ -105,18 +103,15 @@ func renderMessages(ms []Message) []any {
 			// model rejects the parts form outright once it contains an image,
 			// and several compat servers are stricter about the richer shape in
 			// general, so the encoder sends whichever the message actually needs.
+			//
+			// UNMEASURED: whether an assistant turn carrying only tool calls
+			// should send "", null, or omit content entirely. The empty string
+			// is the widest-accepted spelling of the three and is what the
+			// OpenAI reference shows.
 			msg["content"] = m.Text
 		}
 		if len(m.ToolCalls) > 0 {
 			msg["tool_calls"] = renderToolCalls(m.ToolCalls)
-			if len(m.Parts) == 0 && m.Text == "" {
-				// UNMEASURED: whether an assistant turn carrying only tool calls
-				// should send "", null, or omit content entirely. The empty
-				// string is the widest-accepted spelling of the three and is what
-				// the OpenAI reference shows; the alternatives stay a probe
-				// candidate rather than a guess dressed up as a decision.
-				msg["content"] = ""
-			}
 		}
 		if m.ToolCallID != "" {
 			msg["tool_call_id"] = m.ToolCallID

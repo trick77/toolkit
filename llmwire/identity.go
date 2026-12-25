@@ -12,11 +12,7 @@ import (
 //
 // Some of the endpoints this library targets are sold as the backend for a
 // particular client. MiMo's token-plan host is an opencode-facing product: a
-// neutral User-Agent is not what its production traffic looks like, and three
-// backends independently arrived at sending opencode's own client string plus
-// the session header pair it sends. Each carried its own copy of the string, the
-// header names and the id-minting routine — which is the per-repo relearning
-// this library exists to end.
+// neutral User-Agent is not what its production traffic looks like.
 //
 // Config.EmulateOpenCode is the whole interface. It changes headers only, never
 // a request body, and it takes no session id from the caller: a Client mints its
@@ -86,20 +82,13 @@ func newSessionID(now time.Time) string {
 }
 
 // randomBase62 draws n characters from the base62 alphabet. Rejection sampling
-// keeps the draw unbiased; if the system entropy source fails the id degrades to
-// the alphabet's first character rather than failing a model call, since this is
-// an opaque routing token and not a secret.
+// keeps the draw unbiased.
 func randomBase62(n int) string {
 	const limit = 256 - (256 % len(sessionIDAlphabet)) // largest unbiased byte range
 	out := make([]byte, 0, n)
 	buf := make([]byte, n)
 	for len(out) < n {
-		if _, err := rand.Read(buf); err != nil {
-			for len(out) < n {
-				out = append(out, sessionIDAlphabet[0])
-			}
-			break
-		}
+		_, _ = rand.Read(buf) // never fails: it fills buf or ends the process
 		for _, b := range buf {
 			if int(b) >= limit {
 				continue

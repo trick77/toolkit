@@ -5,17 +5,14 @@ Reproduce with the probes in `eval_probe_test.go`; each finding below names the
 probe that produced it.
 
 These measurements are the source of truth for the profile schema. Where a vendor
-doc or a published catalogue disagrees with a line here, the line here wins — and
-three of them do disagree.
+doc or a published catalogue disagrees with a line here, the line here wins.
 
 Endpoints: a MiMo Token Plan host serving `mimo-v2.5-pro`, `mimo-v2.5`,
 `mimo-v2.6-pro` and `mimo-v2.6-flash`, and Z.ai's general (non-Coding-Plan) host
 serving `glm-5.3-flash`.
 
-The V2.6 pair was added on 2026-09-22 (`mimo-v2.6-pro`, `mimo-v2.6-flash`
-sections below); the Z.ai probes skipped on that run for want of a key, so every
-`glm-5.3-flash` line dates from 2026-09-12 except the reasoning overhead, measured
-2026-11-01.
+Sections name their own date where it differs. `glm-5.3-flash` lines without one
+date from 2026-09-12.
 
 ## The three architecture questions
 
@@ -774,12 +771,6 @@ prompt that produces real reasoning rather than the ~10 tokens the arithmetic
 prompt drew), 4 to re-confirm the thinking toggle after fixing a nil-versus-zero
 bug in its own probe, and 2 for `MiMoThinkingToggleBeatsEffort`.
 
-`defaultMaxCalls` moved 60 -> 160 at the same time. With four MiMo models in the
-per-model tables a full `-run Probe` sweep is ~75 calls before the ladder probe's
-40, so the documented command was dying partway at the old ceiling and reading as
-a harness failure rather than as the guard working. The USD breaker is unchanged
-and is what bounds real spend: that sweep was about $0.10 against $0.50.
-
 The 2026-11-01 overhead runs (`ZaiReasoningOverhead`, opt-in through
 `LLMWIRE_EVAL_OVERHEAD=1`) were **60 calls in two runs of 30, roughly $0.134**
 at the full input rate, prefix-cache hits ignored (both levels of a sample sent
@@ -811,25 +802,17 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
   usage object of theirs carries the field. One reported beside trips the
   clamp warning (`cacheOverflow`) only when the cache lanes exceed the prompt
   total; `TestProbe_ResponsesCacheContainment` names the write's side.
-- **Everything LiteLLM.** No instance was reachable. Header names, the cost-header
-  parsing and the error shapes remain source-derived at v1.100.1 and unverified.
-- ~~**Token Plan credit rates.**~~ **Closed by policy, not by measurement.** Credits
-  are not converted at all: llmwire reports the vendor's published pay-as-you-go USD
-  rate for every model, including one reached over a Token Plan host, and labels it
-  a list-rate equivalent rather than an invoice. The MiMo rates in `profiles.yaml`
-  come from the vendor's own page (0.435/0.87 for `mimo-v2.5-pro`, contradicting a
-  third-party doc's 1.00/3.00). What a credit invoice actually charges is still
-  unknown and is now deliberately out of scope.
+- **LiteLLM beyond the 2026-10-19 run** (gpt-6.1-sol on 1.105.1, ONBOARDING.md §2):
+  the other headers and the error shapes remain source-derived at v1.100.1 and
+  unverified.
 - **Whether off-peak multipliers apply to the USD lane** as well as to credit
   burn. Both vendors document them as credit coefficients, so llmwire prices none.
 - **Whether inline tool markup can still appear at all.** Neither probe
   reproduced it, but neither reproduced loom's exact conditions either: a long,
   tool-saturated history in production. Recovery is on for the MiMo profiles;
   the `tool_calls` warning it emits is how a recurrence gets noticed.
-- ~~**What `reasoning_effort` actually does on the V2.6 pair.**~~ **Closed
-  2026-09-22 by measurement: the ladder is not a ladder.** See the
-  `reasoning_effort` section below.
-- **`stream_field` on the V2.6 pair.** The family's spelling. `stream.go` reads
+- **`stream_field` on the V2.6 pair.** The family's spelling, written in the
+  profiles, not a load default. `stream.go` reads
   both `reasoning_content` and `reasoning` with content winning, so which key the
   delta carried cannot be read back out of a `StreamResult`; confirming it needs a
   spooled raw stream.
@@ -844,16 +827,6 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
   the family's documented values (`auto` only, no forced choice, parallel
   supported); `tool_choice_values` cannot be empty while tools are supported, so
   these are the doc's values rather than an absence.
-- **Whether the V2.6 thinking toggle behaves the same on the V2.5 pair.**
-  `MiMoThinkingCanBeDisabled` covers the V2.6 ids only. Adding the two V2.5 rows
-  would close a bit those entries have carried on documentation since they
-  shipped — about four calls — but they are deprecated on 2026-10-21.
-- **Whether disabling thinking systematically degrades `-flash`.** Three
-  samples now, and **three for three wrong**: the same one-step arithmetic
-  prompt (answer 205) returned **155**, **145** and **195** with thinking
-  disabled, a different wrong number each time, and the correct answer with
-  thinking on. `-pro` answered correctly with thinking off in all three. Three
-  draws is not a study, but three distinct wrong answers is not a coin landing
-  badly either — with thinking off this model appears to guess at one-step
-  arithmetic. `ReasoningOff()` against `-flash` is a quality decision. An
-  accuracy comparison over a prompt set would quantify it.
+- **Whether disabling thinking systematically degrades `-flash`.** Three wrong of
+  three (section above); an accuracy comparison over a prompt set would quantify
+  it.

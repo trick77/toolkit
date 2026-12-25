@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -122,17 +121,9 @@ func (c *Client) Validate(req ChatRequest) ([]Warning, error) {
 	return warnings, err
 }
 
-// ValidateStream is Validate for a request that will go to ChatStream. The
-// one difference is the streaming refusal, which a non-streaming plan never
-// reaches, so a boot check for a streamed call needs this form.
-func (c *Client) ValidateStream(req ChatRequest) ([]Warning, error) {
-	_, warnings, err := c.plan(req, true)
-	return warnings, err
-}
-
 // wirePlan is what plan produces and the renderer consumes: the request with
-// every capability decision ALREADY APPLIED, plus the two wire-level knobs that
-// are not request fields at all.
+// every capability decision ALREADY APPLIED, plus the wire-level decisions that
+// are not request fields.
 //
 // A coerced request rather than a list of decisions, deliberately. A parallel
 // decision struct duplicates the request's shape and lets the two drift, and
@@ -141,20 +132,12 @@ func (c *Client) ValidateStream(req ChatRequest) ([]Warning, error) {
 // Here there is nothing else to read.
 //
 // The invariant, which a reviewer can check by grepping render.go for
-// ".Supported": the renderer reads WIRE-NAME profile fields only — WireModelID
-// and the reasoning knob's Control and BudgetParam off the profile, capParam
-// and includeUsage off this struct — and never a capability field.
-// Capabilities were decided here.
+// ".Supported": the renderer reads WIRE-NAME profile fields only, and never a
+// capability field. Capabilities were decided here.
 type wirePlan struct {
 	profile *Profile
 	req     ChatRequest
 	stream  bool
-	// capParam is which output-cap parameter this endpoint honours. Copied so
-	// the field the renderer reads sits beside the decisions made here: one
-	// endpoint accepts the wrong name and silently ignores it, returning
-	// thirty times the requested tokens, so this is the single most expensive
-	// field to get wrong.
-	capParam string
 	// includeUsage says to send stream_options.include_usage.
 	includeUsage bool
 	// encryptedReasoning says to ask a Responses model for its reasoning as
@@ -260,10 +243,9 @@ func (c *Client) plan(req ChatRequest, stream bool) (*wirePlan, []Warning, error
 		v.out.MaxTokens = &n
 	}
 	return &wirePlan{
-		profile:  p,
-		req:      v.out,
-		stream:   stream,
-		capParam: p.MaxTokensParam,
+		profile: p,
+		req:     v.out,
+		stream:  stream,
 		// Sent only where the endpoint needs it AND accepts it. A gateway that
 		// strips the usage chunk from a client which did not ask forces
 		// needs_include_usage on for its own route, which is what that
@@ -299,10 +281,8 @@ func reasoningActive(want ReasoningRequest, r Reasoning) bool {
 	case reasoningBudget:
 		return req.tokens > 0
 	default:
-		// Unreachable: the interface is sealed by its unexported method, and
-		// plan resolves the two intents before this runs, so the three cases
-		// above are the whole set. Kept so a new kind fails a test here rather
-		// than compiling into a silent default.
+		// An intent checkReasoning just refused (ReasoningMinimal with no
+		// floor). v.err is set, so the value is not used.
 		return r.EnabledByDefault
 	}
 }
@@ -428,16 +408,7 @@ func (v *validation) checkMessages(req ChatRequest) {
 // probe candidate.
 func (v *validation) dropImages(i int) {
 	m := &v.out.Messages[i]
-	kept := m.Parts[:0]
-	for _, part := range m.Parts {
-		if part.Kind != PartImage {
-			kept = append(kept, part)
-		}
-	}
-	m.Parts = kept
-	if len(m.Parts) == 0 {
-		m.Parts = nil
-	}
+	m.Parts = slices.DeleteFunc(m.Parts, func(p Part) bool { return p.Kind == PartImage })
 }
 
 func (v *validation) checkReasoning(req ChatRequest) {
@@ -458,7 +429,7 @@ func (v *validation) checkReasoning(req ChatRequest) {
 		// thing they are already getting. The knob is still dropped: there is no
 		// wire spelling for disabling what does not exist.
 		if !r.Supported {
-			v.dropReasoning()
+			v.out.Reasoning = nil
 			return
 		}
 		if !r.CanBeDisabled {
@@ -467,12 +438,6 @@ func (v *validation) checkReasoning(req ChatRequest) {
 			// uses for unrelated failures, while its vendor's own reference
 			// documents the toggle as valid.
 			v.refuseOrDrop("reasoning", "thinking cannot be disabled on this model", r.EffortValues)
-			return
-		}
-		if r.Control == ControlEffort && !r.Accepts("none") {
-			v.refuseOrDrop("reasoning",
-				`this model disables thinking by a means other than reasoning_effort "none"`,
-				r.EffortValues)
 		}
 
 	case reasoningEffort:
@@ -519,18 +484,14 @@ func (v *validation) checkReasoning(req ChatRequest) {
 	}
 }
 
-// dropReasoning removes the reasoning knob from the coerced request, leaving the
-// model at its own default.
-func (v *validation) dropReasoning() { v.out.Reasoning = nil }
-
-// refuseOrDrop is refuse followed, on the demoted path, by dropReasoning.
-// Every reasoning refusal takes this shape: a bare refuse() whose return is
+// refuseOrDrop is refuse followed, on the demoted path, by dropping the
+// reasoning knob, which leaves the model at its own default. Every reasoning refusal takes this shape: a bare refuse() whose return is
 // ignored would leave the coerced request carrying the very knob that was
 // just refused, and the renderer would send it — turning a caught error into
 // the 400 this package exists to prevent.
 func (v *validation) refuseOrDrop(feature, reason string, accepted []string) {
 	if !v.refuse(feature, reason, accepted) {
-		v.dropReasoning()
+		v.out.Reasoning = nil
 	}
 }
 
@@ -719,10 +680,7 @@ func (v *validation) checkTools(req ChatRequest) {
 				"omit Tools from the request to guarantee no tool call",
 				t.ToolChoiceValues, ToolChoiceNone),
 			t.ToolChoiceValues) {
-			// Demoted: the field is dropped, not relaxed to "auto". The tools
-			// stay offered, because withholding them changes what the model is
-			// told exists — and that is the caller's decision, not this
-			// package's, even under BestEffort.
+			// Dropped, not relaxed to "auto"; the tools stay offered, see above.
 			v.out.ToolChoice = ToolChoice{}
 		}
 		return
@@ -753,27 +711,26 @@ func (v *validation) checkTools(req ChatRequest) {
 }
 
 // checkExtraBody refuses the keys ExtraBody may not override. It wins over
-// every other generated key by design, but these four would make the body
-// lie about itself: `stream` swaps the parser out from under the call the
-// caller chose, `stream_options` reaches past the profile's usage decision,
-// `model` bypasses the route, and the cap spelling this profile does NOT
-// take is the one an endpoint accepts and silently ignores.
+// every other generated key by design, but these would make the body lie about
+// itself: `stream` swaps the parser out from under the call the caller chose,
+// `stream_options` reaches past the profile's usage decision, `model` bypasses
+// the route, and a cap spelling this profile does NOT take is one an endpoint
+// accepts and silently ignores. Responses and Messages have further ones,
+// below.
 func (v *validation) checkExtraBody(req ChatRequest) {
 	if len(req.ExtraBody) == 0 {
 		return
 	}
-	// The cap spellings this profile does NOT take: on Chat Completions the
-	// other of the two, on Responses both, since neither is a Responses key.
-	var otherCaps, unpriceable []string
+	otherCaps := slices.DeleteFunc([]string{ParamMaxTokens, ParamMaxCompletionTokens, ParamMaxOutputTokens},
+		func(k string) bool { return k == v.profile.MaxTokensParam })
+	var unpriceable []string
 	keys := []string{"stream", "stream_options", "model"}
-	switch {
-	case v.profile.WireAPI == WireResponses:
-		otherCaps = []string{ParamMaxTokens, ParamMaxCompletionTokens}
+	switch v.profile.WireAPI {
+	case WireResponses:
 		// store and include carry the stateless reasoning replay; overriding
 		// either is how a replay starts depending on server-side state.
 		keys = append(keys, "input", "store", "include")
-	case v.profile.WireAPI == WireMessages:
-		otherCaps = []string{ParamMaxCompletionTokens}
+	case WireMessages:
 		// messages and system carry the converted conversation; thinking and
 		// output_config carry the reasoning and format decisions, and would
 		// replace them whole (ExtraBody is top level only).
@@ -782,13 +739,6 @@ func (v *validation) checkExtraBody(req ChatRequest) {
 		// at 2x, inference_geo "us" at 1.1x. The table would price either at
 		// list, an under-report.
 		unpriceable = []string{"speed", "inference_geo"}
-	case v.profile.MaxTokensParam == ParamMaxTokens:
-		otherCaps = []string{ParamMaxCompletionTokens}
-	default:
-		otherCaps = []string{ParamMaxTokens}
-	}
-	if v.profile.WireAPI != WireResponses {
-		otherCaps = append(otherCaps, ParamMaxOutputTokens)
 	}
 	for _, key := range slices.Concat(keys, otherCaps, unpriceable) {
 		if _, set := req.ExtraBody[key]; !set {
@@ -862,7 +812,7 @@ func (v *validation) checkCache(req ChatRequest) {
 // Source: the claude-api skill reference (read 2026-11-28), no beta header;
 // NOT measured beyond TestProbe_MessagesSystemInPlace.
 func systemInPlace(ms []Message) map[int]bool {
-	var out map[int]bool
+	out := map[int]bool{}
 	var prev Role // the wire role of the last conversation turn
 	for i := 0; i < len(ms); {
 		if ms[i].Role != RoleSystem {
@@ -879,9 +829,6 @@ func systemInPlace(ms []Message) map[int]bool {
 		}
 		if prev == RoleUser && (end == len(ms) || ms[end].Role == RoleAssistant) {
 			for k := i; k < end; k++ {
-				if out == nil {
-					out = map[int]bool{}
-				}
 				out[k] = true
 			}
 		}
@@ -954,12 +901,7 @@ func (v *validation) checkProtocol(req ChatRequest) {
 			dropped = true
 			continue
 		}
-		var ids []string
-		if messages {
-			ids, err = messagesItemCallIDs(m.ResponseItems)
-		} else {
-			ids, err = responseItemCallIDs(m.ResponseItems)
-		}
+		ids, err := itemCallIDs(m.ResponseItems)
 		if err != nil {
 			v.reject("messages", fmt.Sprintf("message %d: %v", i, err))
 			return
@@ -1141,9 +1083,6 @@ func (v *validation) checkResponseFormat(req ChatRequest) {
 			v.warn(WarnCompatibility, "response_format",
 				"this model does not support json_schema; downgraded to json_object, "+
 					"so the schema is not enforced")
-			// The downgrade is recorded as DATA, not only as prose in the
-			// warning: the renderer emits whatever Kind says and never re-derives
-			// the decision from the profile.
 			v.out.ResponseFormat = ResponseFormat{Kind: FormatJSONObject}
 			return
 		}
@@ -1177,6 +1116,6 @@ func Warnings(ws []Warning) string {
 	for i, w := range ws {
 		out[i] = w.String()
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return strings.Join(out, "; ")
 }

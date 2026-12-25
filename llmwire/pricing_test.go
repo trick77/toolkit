@@ -35,7 +35,7 @@ func usageOf(promptTotal, cacheRead, outputTotal int64) Usage {
 func priceWith(t *testing.T, doc, model string, u Usage, at time.Time) (Cost, []Warning) {
 	t.Helper()
 	p := mustLookup(t, registryFrom(t, doc), model)
-	return priceCall(p, u, nil, 200, at)
+	return priceCall(p, u, nil, at)
 }
 
 const pricedChat = `profiles:
@@ -158,7 +158,7 @@ func TestPrice_UnpricedModelWarnsEveryCall(t *testing.T) {
 `
 	p := mustLookup(t, registryFrom(t, doc), "free")
 	for i := 0; i < 3; i++ {
-		cost, warnings := priceCall(p, usageOf(10, 0, 10), nil, 200, time.Unix(0, 0).UTC())
+		cost, warnings := priceCall(p, usageOf(10, 0, 10), nil, time.Unix(0, 0).UTC())
 		if cost.Provenance != Unpriced || cost.NanoUSD != 0 {
 			t.Fatalf("cost = %+v, want unpriced", cost)
 		}
@@ -298,7 +298,7 @@ func longContext(t *testing.T, p *Profile, input, output int64) {
 			Input:  InputTokens{Total: i64(tc.prompt), NoCache: i64(tc.prompt)},
 			Output: OutputTokens{Total: i64(10_000)},
 		}
-		cost, _ := priceCall(p, u, nil, 200, at)
+		cost, _ := priceCall(p, u, nil, at)
 		if cost.Tier != tc.tier || cost.NanoUSD != tc.wantNano {
 			t.Errorf("prompt %d: tier=%q cost=%d, want %q and %d", tc.prompt, cost.Tier, cost.NanoUSD, tc.tier, tc.wantNano)
 		}
@@ -355,7 +355,7 @@ func TestPrice_ZeroTokensIsAKnownZero(t *testing.T) {
 func TestPrice_EmbeddingsInputLaneOnly(t *testing.T) {
 	p := mustLookup(t, Default(), "text-embedding-3-small")
 	u := Usage{Input: InputTokens{Total: i64(1_000_000), NoCache: i64(1_000_000)}}
-	cost, warnings := priceCall(p, u, nil, 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, u, nil, time.Unix(0, 0).UTC())
 	if len(warnings) != 0 {
 		t.Errorf("warnings = %v", warnings)
 	}
@@ -382,7 +382,7 @@ func TestPrice_ReportedHeader(t *testing.T) {
 	} {
 		t.Run(tc.header, func(t *testing.T) {
 			hdr := costHeader(tc.header)
-			cost, warnings := priceCall(p, usageOf(100, 0, 100), hdr, 200, time.Unix(0, 0).UTC())
+			cost, warnings := priceCall(p, usageOf(100, 0, 100), hdr, time.Unix(0, 0).UTC())
 			if len(warnings) != 0 {
 				t.Errorf("warnings = %v", warnings)
 			}
@@ -404,7 +404,7 @@ func TestPrice_ReportedHeaderRejectsUnusableValues(t *testing.T) {
 	for _, header := range []string{"NaN", "Inf", "+Inf", "-Inf", "-0.01", "abc", "None"} {
 		t.Run(header, func(t *testing.T) {
 			hdr := costHeader(header)
-			cost, warnings := priceCall(p, usageOf(100, 0, 100), hdr, 200, time.Unix(0, 0).UTC())
+			cost, warnings := priceCall(p, usageOf(100, 0, 100), hdr, time.Unix(0, 0).UTC())
 			if cost.Provenance != Unpriced || cost.NanoUSD != 0 {
 				t.Fatalf("cost = %+v, want unpriced", cost)
 			}
@@ -426,7 +426,7 @@ func TestPrice_GatewayNeverFallsBackToTheTable(t *testing.T) {
 	reg := registryFrom(t, gatewayDoc)
 	via := mustLookup(t, reg, "m-via")
 
-	cost, warnings := priceCall(via, usageOf(1000, 0, 500), nil, 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(via, usageOf(1000, 0, 500), nil, time.Unix(0, 0).UTC())
 	if cost.Provenance != Unpriced || cost.NanoUSD != 0 {
 		t.Errorf("cost = %+v, want unpriced: a stream behind a gateway sends no cost header", cost)
 	}
@@ -437,21 +437,8 @@ func TestPrice_GatewayNeverFallsBackToTheTable(t *testing.T) {
 	// The direct route still prices, so the rule is about the gateway and not
 	// about the model.
 	direct := mustLookup(t, reg, "m")
-	if cost, _ = priceCall(direct, usageOf(1000, 0, 500), nil, 200, time.Unix(0, 0).UTC()); cost.Provenance != FromTable {
+	if cost, _ = priceCall(direct, usageOf(1000, 0, 500), nil, time.Unix(0, 0).UTC()); cost.Provenance != FromTable {
 		t.Errorf("the direct route stopped pricing: %+v", cost)
-	}
-}
-
-// "0" under a non-2xx means ERRORED, not free.
-func TestPrice_NonSuccessStatusIsUnpriced(t *testing.T) {
-	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
-	hdr := costHeader("0")
-	cost, warnings := priceCall(p, usageOf(10, 0, 10), hdr, 502, time.Unix(0, 0).UTC())
-	if cost.Provenance != Unpriced {
-		t.Errorf("cost = %+v, want unpriced on a 502", cost)
-	}
-	if len(warnings) != 0 {
-		t.Errorf("an error path should not warn about cost too: %v", warnings)
 	}
 }
 
@@ -466,7 +453,7 @@ func TestPrice_UnknownGatewayLoadsAndIsUnpriced(t *testing.T) {
     verified: source-derived
 `
 	p := mustLookup(t, registryFrom(t, doc), "g")
-	cost, warnings := priceCall(p, usageOf(10, 0, 10), http.Header{}, 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, usageOf(10, 0, 10), http.Header{}, time.Unix(0, 0).UTC())
 	if cost.Provenance != Unpriced {
 		t.Errorf("cost = %+v, want unpriced", cost)
 	}
@@ -519,7 +506,7 @@ func TestPrice_ReportedReadsCostFromTheUsageBody(t *testing.T) {
 	} {
 		t.Run(tc.cost, func(t *testing.T) {
 			u := usageWithCost(100, 100, tc.cost)
-			cost, warnings := priceCall(p, u, nil, 200, time.Unix(0, 0).UTC())
+			cost, warnings := priceCall(p, u, nil, time.Unix(0, 0).UTC())
 			if len(warnings) != 0 {
 				t.Errorf("warnings = %v", warnings)
 			}
@@ -539,7 +526,7 @@ func TestPrice_ReportedReadsCostFromTheUsageBody(t *testing.T) {
 func TestPrice_ReportedBodyCostBeatsTheHeader(t *testing.T) {
 	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
 	u := usageWithCost(100, 100, "0.0000123")
-	cost, warnings := priceCall(p, u, costHeader("0"), 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, u, costHeader("0"), time.Unix(0, 0).UTC())
 	if len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}
@@ -555,7 +542,7 @@ func TestPrice_ReportedWithNeitherLaneStaysUnpriced(t *testing.T) {
 	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
 	u := usageOf(100, 0, 100)
 	u.Raw = []byte(`{"prompt_tokens":100,"completion_tokens":100}`)
-	cost, warnings := priceCall(p, u, http.Header{}, 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, u, http.Header{}, time.Unix(0, 0).UTC())
 	if cost.Provenance != Unpriced || cost.NanoUSD != 0 {
 		t.Fatalf("cost = %+v, want unpriced", cost)
 	}
@@ -579,7 +566,7 @@ func TestPrice_ReportedRejectsAnUnusableBodyCost(t *testing.T) {
 	for _, raw := range []string{`"NaN"`, `"abc"`, `"Inf"`, `-0.01`, `"-0.01"`} {
 		t.Run(raw, func(t *testing.T) {
 			u := usageWithCost(100, 100, raw)
-			cost, warnings := priceCall(p, u, costHeader("0"), 200, time.Unix(0, 0).UTC())
+			cost, warnings := priceCall(p, u, costHeader("0"), time.Unix(0, 0).UTC())
 			if cost.Provenance != Unpriced || cost.NanoUSD != 0 {
 				t.Fatalf("cost = %+v, want unpriced", cost)
 			}
@@ -599,7 +586,7 @@ func TestPrice_ReportedRejectsAnUnusableBodyCost(t *testing.T) {
 func TestPrice_ReportedTreatsANullBodyCostAsAbsent(t *testing.T) {
 	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
 	u := usageWithCost(100, 100, `null`)
-	cost, warnings := priceCall(p, u, costHeader("1.23e-05"), 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, u, costHeader("1.23e-05"), time.Unix(0, 0).UTC())
 	if len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}
@@ -613,7 +600,7 @@ func TestPrice_ReportedTreatsANullBodyCostAsAbsent(t *testing.T) {
 func TestPrice_ReportedAcceptsAStringBodyCost(t *testing.T) {
 	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
 	u := usageWithCost(100, 100, `"1.23e-05"`)
-	cost, warnings := priceCall(p, u, costHeader("0"), 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, u, costHeader("0"), time.Unix(0, 0).UTC())
 	if len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}

@@ -147,11 +147,10 @@ when it failed (with the bound or status that ended it) or when the answer
 needs a look: cut by the output cap, empty on a `stop`, no usage reported.
 `Client.Stats()` returns the same figures summed per model since `New`, with
 unpriced and unreported calls counted apart so a low total is never read as
-cheap; it is a `slog.LogValuer`, for a shutdown summary. Prompt, answer and
-key never appear.
+cheap. Prompt, answer and key never appear.
 
 **Lists what the key may use.** `ListModels(ctx)` is `GET {base}/models`,
-one row per id with the gateway's own `max_input_tokens` / `max_output_tokens`
+one row per listed entry (an alias over two deployments is two) with the gateway's own `max_input_tokens` / `max_output_tokens`
 as `*int64` (nil when the endpoint does not carry them) and the raw object for
 the rest. Behind LiteLLM the listing is the key's own model set, so it doubles
 as the access check, and a gateway that caps a deployment below the vendor's
@@ -206,8 +205,8 @@ log.Print(resp.ReasoningSent) // "off", "low", "medium", "budget:256", or "" (de
   says when to widen `ToolCallIdleTimeout`.
 - `ForModel(id)` is the one-host client for `ListModels` and the raw calls.
 
-Tests in a consuming module use `llmwiretest`: `Registry()` holds the synthetic
-`ChatModel` / `EmbedModel` / `DecideModel`, and `NewServer(t)` is a recording fake
+Tests in a consuming module use `llmwiretest`: `Registry()` holds synthetic
+profiles (`ChatModel` and the other `*Model` constants), and `NewServer(t)` is a recording fake
 (`srv.Client()`, or `Config{Registry: llmwiretest.Registry(), Lookup: srv.Lookup}`
 for code that calls `FromEnvModels`). Assert `srv.Last().Reasoning()` against
 `llmwiretest.MinimalSent` and `srv.Last().MaxTokens()` against
@@ -265,9 +264,9 @@ OpenAI's `/embeddings` and `/decisions`, and three chat protocols: OpenAI's
 `/chat/completions`, `/responses` for a model whose profile says `wire_api: responses`, and
 Anthropic's `/messages` for `wire_api: messages`. That is a profile fact, fixed
 at load: one model, one protocol, and `Chat`/`ChatStream` look the same
-whichever it is. `/responses` exists for gpt-6.1-sol and gpt-6.2-sol, which
-take tools while they reason only there; `/messages` for Claude (claude-opus-5-5), whose own API
-speaks nothing else. Both carry the model's reasoning across tool rounds, as
+whichever it is. `/responses` exists for models that take tools while they
+reason only there (gpt-6.x-sol) or whose vendor deprecated the chat route (xAI);
+`/messages` for Claude, whose own API speaks nothing else. Both carry the model's reasoning across tool rounds, as
 encrypted items and as signed thinking blocks. A tool loop appends
 `resp.Assistant()`, never a turn rebuilt from `Content` and `ToolCalls`, so
 the reasoning goes back. An application using Claude sets

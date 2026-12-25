@@ -124,8 +124,8 @@ func TestEmbed_EmptyVectorIsRefused(t *testing.T) {
 // password.
 func TestBaseURL_UserinfoNeverPrints(t *testing.T) {
 	for _, raw := range []string{"https://user:hunter2@host:80x/v1", "https://user:hunter2@gw example/v1", "user:hunter2@gw.example/v1"} {
-		if got := RedactURL(raw); strings.Contains(got, "hunter2") {
-			t.Errorf("RedactURL = %q", got)
+		if got := redactURL(raw); strings.Contains(got, "hunter2") {
+			t.Errorf("redactURL = %q", got)
 		}
 		if err := validateBaseURL(raw, false); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("validateBaseURL: %v", err)

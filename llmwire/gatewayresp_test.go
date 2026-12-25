@@ -83,7 +83,7 @@ func TestChat_GatewayHeadersRideOnTheResponse(t *testing.T) {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
 	g := resp.Gateway
-	if !g.Reported() || g.CallID != "call-42" || g.ModelName != "azure/gpt-5.4-mini" || g.ResponseCost != "1.23e-05" {
+	if !g.Reported() || g.CallID != "call-42" || g.ModelName != "azure/gpt-5.4-mini" {
 		t.Errorf("gateway = %+v", g)
 	}
 	if g.KeySpendNanoUSD == nil || *g.KeySpendNanoUSD != 12_500_000_000 {
@@ -360,8 +360,8 @@ func TestChat_NoneCostLiteralIsUnpricedNotCorrupt(t *testing.T) {
 	if len(warnings) != 1 || warnings[0].Feature != "cost" || !strings.Contains(warnings[0].Details, "no cost") {
 		t.Errorf("warnings = %v, want the plain no-cost warning, not an unusable-cost one", warnings)
 	}
-	if resp.Gateway.ResponseCost != "None" || resp.Gateway.CallID != "call-7" {
-		t.Errorf("gateway = %+v, want the raw None text and the call id kept", resp.Gateway)
+	if resp.Gateway.CallID != "call-7" {
+		t.Errorf("gateway = %+v, want the call id kept", resp.Gateway)
 	}
 }
 

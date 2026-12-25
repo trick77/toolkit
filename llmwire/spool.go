@@ -30,7 +30,7 @@ import (
 //
 // Files are named <UTC timestamp>-<sequence>.http. The directory is created on
 // first use with mode 0700 and the files with 0600: the bodies are the
-// caller's prompts and the model's answers. A file that cannot be written is
+// model's answers, and may quote or echo the prompt. A file that cannot be written is
 // dropped silently; a diagnostic must never fail the request it observes.
 //
 // The request body is not spooled. The response is what the caller could not

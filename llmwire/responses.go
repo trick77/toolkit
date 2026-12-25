@@ -315,7 +315,6 @@ type wireOutputItem struct {
 	CallID    string          `json:"call_id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
-	Role      string          `json:"role"`
 	Content   []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
@@ -336,6 +335,19 @@ type turn struct {
 	model                      string
 }
 
+func (t turn) response(raw json.RawMessage) *ChatResponse {
+	return &ChatResponse{
+		Content:       t.content,
+		Reasoning:     t.reasoning,
+		ToolCalls:     t.calls,
+		FinishReason:  t.finish,
+		Usage:         t.usage,
+		Model:         t.model,
+		Raw:           raw,
+		ResponseItems: t.items,
+	}
+}
+
 // refusedReply is what the accounting keeps of a reply that is no answer: its
 // usage, since the endpoint billed it. nil when it reported none.
 func refusedReply(t turn) *ChatResponse {
@@ -352,16 +364,7 @@ func parseResponsesResponseWith(redact redactor, raw json.RawMessage) (*ChatResp
 	if err != nil {
 		return refusedReply(t), err
 	}
-	return &ChatResponse{
-		Content:       t.content,
-		Reasoning:     t.reasoning,
-		ToolCalls:     t.calls,
-		FinishReason:  t.finish,
-		Usage:         t.usage,
-		Model:         t.model,
-		Raw:           raw,
-		ResponseItems: t.items,
-	}, nil
+	return t.response(raw), nil
 }
 
 // decodeResponse reads a response object, the body of a non-streamed call or
@@ -374,21 +377,27 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
 	// A failure under a 200, the gateway's {"error":…} or a failed response.
+	// The whole object, not the member: xAI's is {"code":…,"error":"text"},
+	// the code a sibling of the text.
 	if jsonPresent(w.Error) {
-		return turn{}, parseAPIErrorWith(redact, 0, errorBody(w.Error, raw))
+		return turn{}, parseAPIErrorWith(redact, 0, raw)
 	}
 
 	t := turn{model: w.Model, usage: parseUsage(w.Usage)}
 	var content strings.Builder
 	var summaries []string
-	// unreplayable records a reasoning item that cannot go back. Its calls
-	// must not go back alone either: a function_call without its reasoning
-	// item is what the API documents as refused ("Item 'fc_…' of type
-	// 'function_call' was provided without its required 'reasoning' item").
+	// unreplayable records a reasoning item that cannot go back; its calls
+	// must not go back alone either (see renderInput). Nor may the rest beside
+	// an item that did not decode, unless its type is one this package leaves
+	// out anyway.
 	unreplayable := false
 	for _, rawItem := range w.Output {
 		var it wireOutputItem
 		if err := json.Unmarshal(rawItem, &it); err != nil {
+			switch it.Type {
+			case "", "reasoning", "function_call", "message":
+				unreplayable = true
+			}
 			continue
 		}
 		switch it.Type {
@@ -444,16 +453,6 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 			ErrResponseShape, bodySnippet(redact, raw))
 	}
 	return t, nil
-}
-
-// errorBody is what the error parser gets for an "error" member found under a
-// 200: the member, or the object holding it when the member is a bare string.
-// xAI's shape is {"code":…,"error":"text"}, the code a sibling of the text.
-func errorBody(member json.RawMessage, whole []byte) []byte {
-	if len(member) > 0 && member[0] == '"' {
-		return whole
-	}
-	return member
 }
 
 // summaryBreak separates the parts of a reasoning summary (head comment).
@@ -530,17 +529,20 @@ func replayItem(it wireOutputItem) (json.RawMessage, bool) {
 	return raw, err == nil
 }
 
-// responseItemCallIDs lists the call_ids of the function calls among items,
-// in order, for plan's agreement check.
-func responseItemCallIDs(items []json.RawMessage) ([]string, error) {
+// itemCallIDs lists the ids of the calls among replay items of either
+// protocol, in order, for plan's agreement check.
+func itemCallIDs(items []json.RawMessage) ([]string, error) {
 	ids := []string{}
 	for i, raw := range items {
 		it, err := decodeItem(i, raw)
 		if err != nil {
 			return nil, err
 		}
-		if it.Type == "function_call" {
+		switch it.Type {
+		case "function_call":
 			ids = append(ids, it.CallID)
+		case "tool_use":
+			ids = append(ids, it.ID)
 		}
 	}
 	return ids, nil
@@ -593,8 +595,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		content, reasoning strings.Builder
 		// calls maps output_index to the call's ordinal among function
 		// calls, which is the Index a consumer sees.
-		calls     = map[int]int{}
-		gotDeltas = map[int]bool{}
+		calls = map[int]int{}
 		// partial is the calls as the deltas built them, returned only when
 		// the stream ends without its completed event.
 		partial []*callAcc
@@ -613,7 +614,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			break
 		}
 		meter.frame(&res)
-		guard.arm(idle, stallIdle)
+		guard.arm(idle)
 
 		if payload == doneMarker {
 			// Not part of the protocol; the gateway's. Completion was
@@ -664,18 +665,16 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			if !ok || ev.Delta == "" {
 				continue
 			}
-			gotDeltas[ev.OutputIndex] = true
 			partial[ord].args.WriteString(ev.Delta)
 			emit(streamEvent{kind: evToolCall, toolCall: argsDelta(ord, ev.Delta)})
 		case "response.function_call_arguments.done":
 			// The whole arguments in one piece, for a stream that sent no
 			// deltas; after deltas it would be the second copy.
 			ord, ok := calls[ev.OutputIndex]
-			if !ok || gotDeltas[ev.OutputIndex] {
+			if !ok || partial[ord].args.Len() > 0 {
 				continue
 			}
 			if args := argumentsText(ev.Arguments); args != "" {
-				partial[ord].args.Reset()
 				partial[ord].args.WriteString(args)
 				emit(streamEvent{kind: evToolCall, toolCall: argsDelta(ord, args)})
 			}
@@ -692,7 +691,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		case "response.failed":
 			var r wireResponse
 			if json.Unmarshal(ev.Response, &r) == nil && jsonPresent(r.Error) {
-				frameErr = parseAPIErrorWith(redact, 0, errorBody(r.Error, ev.Response))
+				frameErr = parseAPIErrorWith(redact, 0, ev.Response)
 			} else {
 				frameErr = fmt.Errorf("llmwire: %w: response.failed with no error object", ErrResponseShape)
 			}
@@ -700,7 +699,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
 		case "":
 			if jsonPresent(ev.Error) {
-				frameErr = parseAPIErrorWith(redact, 0, errorBody(ev.Error, []byte(payload)))
+				frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
 			}
 		}
 		if frameErr != nil || completed {

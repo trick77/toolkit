@@ -171,3 +171,30 @@ func TestCost_UnsetTimeIsLeftOut(t *testing.T) {
 		t.Errorf("%s, %v", b, err)
 	}
 }
+
+// A block or item that does not decode is missing from the replay, and the rest
+// must not go back as if it were the whole turn.
+func TestReplay_UndecodableItemDropsTheItems(t *testing.T) {
+	m, err := parseMessagesResponseWith(Redact, json.RawMessage(
+		`{"content":[{"type":"thinking","thinking":7},{"type":"tool_use","id":"t","name":"f","input":{}}],"stop_reason":"tool_use"}`))
+	if err != nil || m.ResponseItems != nil || len(m.ToolCalls) != 1 {
+		t.Errorf("messages: items %s, calls %v, err %v", m.ResponseItems, m.ToolCalls, err)
+	}
+	s, err := readMessagesFixture(t, []string{opusStream[0],
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":7}}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"a"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`})
+	if err != nil || s.ResponseItems != nil || s.Content != "a" {
+		t.Errorf("messages stream: %+v, err %v", s, err)
+	}
+	for item, replays := range map[string]bool{
+		`{"type":"reasoning","id":7}`:       false,
+		`{"type":"web_search_call","id":7}`: true, // left out of a replay whole or not
+	} {
+		r, err := parseResponsesResponseWith(Redact, json.RawMessage(
+			`{"status":"completed","output":[`+item+`,{"type":"function_call","id":"fc","call_id":"c","name":"f","arguments":"{}"}]}`))
+		if err != nil || (r.ResponseItems != nil) != replays || len(r.ToolCalls) != 1 {
+			t.Errorf("responses %s: items %s, calls %v, err %v", item, r.ResponseItems, r.ToolCalls, err)
+		}
+	}
+}

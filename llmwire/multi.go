@@ -1,6 +1,7 @@
 package llmwire
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -101,10 +102,7 @@ func FromEnvModels(cfg Config, models ...string) (*Client, error) {
 			}
 			for _, e := range ep.missing {
 				// One line per variable, however many models need it.
-				key := e.Error()
-				if me := (*MissingEnvError)(nil); errors.As(e, &me) && me.Var != "" {
-					key = me.Var
-				}
+				key := cmp.Or(e.Var, e.Error())
 				if !named[key] {
 					named[key] = true
 					missing = append(missing, e)
@@ -213,37 +211,14 @@ func (c *Client) errSeveralHosts(call string) error {
 		call, strings.Join(sortedKeys(c.serving), ", "))
 }
 
-// The dispatch every model-level entry point starts with on a FromEnvModels
-// client. Kept beside each other so a new entry point is added to all of them.
-
-func (c *Client) routedChat(ctx context.Context, req ChatRequest) (*ChatResponse, []Warning, error) {
-	sub, err := c.ForModel(req.Model)
+// routed is the dispatch every model-level entry point starts with on a
+// FromEnvModels client: call, on the client of the model's host.
+func routed[Req, Resp any](ctx context.Context, c *Client, model string, req Req,
+	call func(*Client, context.Context, Req) (*Resp, []Warning, error),
+) (*Resp, []Warning, error) {
+	sub, err := c.ForModel(model)
 	if err != nil {
 		return nil, nil, err
 	}
-	return sub.Chat(ctx, req)
-}
-
-func (c *Client) routedChatStream(ctx context.Context, req ChatRequest) (*Stream, []Warning, error) {
-	sub, err := c.ForModel(req.Model)
-	if err != nil {
-		return nil, nil, err
-	}
-	return sub.ChatStream(ctx, req)
-}
-
-func (c *Client) routedEmbed(ctx context.Context, req EmbedRequest) (*EmbedResponse, []Warning, error) {
-	sub, err := c.ForModel(req.Model)
-	if err != nil {
-		return nil, nil, err
-	}
-	return sub.Embed(ctx, req)
-}
-
-func (c *Client) routedDecide(ctx context.Context, req DecideRequest) (*DecideResponse, []Warning, error) {
-	sub, err := c.ForModel(req.Model)
-	if err != nil {
-		return nil, nil, err
-	}
-	return sub.Decide(ctx, req)
+	return call(sub, ctx, req)
 }

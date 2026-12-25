@@ -349,7 +349,7 @@ func TestStallGuard_ArmChangesTheReasonReported(t *testing.T) {
 	fired := make(chan struct{})
 	g := newStallGuard(func() { close(fired) }, time.Hour, stallHeaders)
 	defer g.stop()
-	g.arm(10*time.Millisecond, stallIdle)
+	g.arm(10 * time.Millisecond)
 
 	select {
 	case <-fired:
@@ -372,7 +372,7 @@ func TestStallGuard_ArmPostponesFiring(t *testing.T) {
 
 		for range 5 {
 			time.Sleep(10 * time.Millisecond)
-			g.arm(40*time.Millisecond, stallIdle)
+			g.arm(40 * time.Millisecond)
 		}
 		synctest.Wait()
 		select {
@@ -394,7 +394,7 @@ func TestStallGuard_ArmAfterFiringIsIgnored(t *testing.T) {
 	defer g.stop()
 	<-fired
 
-	g.arm(time.Hour, stallIdle)
+	g.arm(time.Hour)
 	if got, _ := g.firedReason(); got != stallHeaders {
 		t.Errorf("reason = %q, want it to stay %q after firing", got, stallHeaders)
 	}
@@ -438,7 +438,7 @@ func TestStallGuard_StaleFiringReArmsInsteadOfCancelling(t *testing.T) {
 
 	// Simulate the race: the deadline has just been pushed into the future by
 	// arm(), but a firing scheduled before that is already on its way.
-	g.arm(time.Hour, stallIdle)
+	g.arm(time.Hour)
 	g.fire()
 
 	if got := cancels.Load(); got != 0 {

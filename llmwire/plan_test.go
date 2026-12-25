@@ -37,8 +37,8 @@ func TestPlan_CapParamComesFromTheProfile(t *testing.T) {
 			Model:    tc.model,
 			Messages: []Message{User("hi")},
 		}, false)
-		if pl.capParam != tc.want {
-			t.Errorf("%s: capParam = %q, want %q", tc.model, pl.capParam, tc.want)
+		if pl.profile.MaxTokensParam != tc.want {
+			t.Errorf("%s: capParam = %q, want %q", tc.model, pl.profile.MaxTokensParam, tc.want)
 		}
 	}
 }

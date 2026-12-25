@@ -27,7 +27,7 @@ import (
 // SECRETS. Keys are read from the environment only. There is no literal, no
 // fixture and no fallback: a missing key skips with a named reason. Nothing here
 // prints a key, a full URL, or a raw request body — observations go through
-// Redact and URLs through RedactURL, because the findings note these probes
+// Redact and URLs through redactURL, because the findings note these probes
 // produce is a committed artefact.
 
 const evalEnvVar = "LLMWIRE_EVAL"
@@ -333,7 +333,7 @@ func (e endpoint) clientWithin(t *testing.T, callTimeout time.Duration) *Client 
 	if key == "" {
 		t.Skipf("live probe: %s is not set", e.apiKeyVar)
 	}
-	t.Logf("probing %s at %s", e.name, RedactURL(base))
+	t.Logf("probing %s at %s", e.name, redactURL(base))
 	return New(Config{
 		BaseURL: base,
 		APIKey:  key,

@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -186,7 +185,7 @@ func NewRegistry(doc []byte) (*Registry, error) {
 			if !ok {
 				// Either the base does not exist, or it is itself based. Both
 				// are refused, and the message says which.
-				if other := findByID(entries, p.Base); other != nil {
+				if seen[p.Base] {
 					return nil, fmt.Errorf("llmwire: profile %q bases on %q, which itself has a base. "+
 						"Single base, no chains: a chain makes \"which rule applied\" unanswerable",
 						p.ID, p.Base)
@@ -257,23 +256,10 @@ func (r *Registry) canonical(id string) string {
 	return id
 }
 
-// decodedEntry pairs a decoded profile with the YAML node it came from. The
-// node is kept because distinguishing "said nothing" from "said false" is
-// impossible once a value has been decoded into a struct, and that distinction
-// is what the derived-key check rests on.
+// decodedEntry pairs a decoded profile with its YAML node, for checkDerivedKeys.
 type decodedEntry struct {
 	profile Profile
 	node    yaml.Node
-}
-
-// findByID locates a decoded entry, for producing a better error message.
-func findByID(entries []decodedEntry, id string) *Profile {
-	for i := range entries {
-		if entries[i].profile.ID == id {
-			return &entries[i].profile
-		}
-	}
-	return nil
 }
 
 // applyDefaults fills the few fields that have a safe default, so nothing
@@ -368,7 +354,7 @@ func validateBaseURL(raw string, allowLoopbackHTTP bool) error {
 		return fmt.Errorf("base_url does not parse: %w", urlCause(raw, err))
 	}
 	// The refusals below name the URL without the query and userinfo they reject.
-	raw = RedactURL(raw)
+	raw = redactURL(raw)
 	switch {
 	case u.Scheme == "http" && allowLoopbackHTTP && isLoopbackHost(u.Hostname()):
 	case u.Scheme != "https":
@@ -409,9 +395,8 @@ func isLoopbackHost(host string) bool {
 // An unknown id is an ERROR, never a zero profile. The alternative — returning
 // something empty and letting capability checks read false — turns a typo into
 // "this model supports nothing", which is indistinguishable from a real answer
-// and fails much later, somewhere unrelated. One widely-used library does
-// exactly that, and it is why a missing model there presents as a mysteriously
-// featureless one.
+// and fails much later, somewhere unrelated.
+//
 // The returned profile is a COPY. The registry is cached for the life of the
 // process and shared by every caller, so returning the stored pointer would make
 // one caller's experiment everyone else's configuration.
@@ -486,9 +471,6 @@ func isYAMLFalse(node *yaml.Node) bool {
 // admitting a whole mapping and trusting resolve to copy the fields it knows
 // about would silently discard the rest.
 func checkDerivedKeys(id string, node yaml.Node) error {
-	if node.Kind != yaml.MappingNode {
-		return nil
-	}
 	var offending, loosened []string
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, value := node.Content[i].Value, node.Content[i+1]
@@ -514,14 +496,14 @@ func checkDerivedKeys(id string, node yaml.Node) error {
 		}
 	}
 	if len(loosened) > 0 {
-		sort.Strings(loosened)
+		slices.Sort(loosened)
 		return fmt.Errorf("profile %q sets %v to false, but those keys are tighten-only: "+
 			"a route can switch them on, never off, so a false would load and change nothing", id, loosened)
 	}
 	if len(offending) == 0 {
 		return nil
 	}
-	sort.Strings(offending)
+	slices.Sort(offending)
 	return fmt.Errorf("profile %q sets %v, but a profile with a base inherits every "+
 		"capability from it and may only override routing. A capability belongs to the "+
 		"model, not to the route: if this deployment really differs, give it its own "+

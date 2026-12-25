@@ -40,7 +40,7 @@ func TestFromEnv_gatewayModels(t *testing.T) {
 			t.Fatal(err)
 		}
 		if p.WireModelID != "proxy-mimo" || p.Provider != "litellm" || p.Gateway != "litellm" {
-			t.Fatalf("route = %s", p)
+			t.Fatalf("route = %q on %q via %q", p.WireModelID, p.Provider, p.Gateway)
 		}
 		// The route inherits the model, not its price: a proxy prices its own
 		// calls. And not its provenance: nobody probed the route.
@@ -63,7 +63,7 @@ func TestFromEnv_gatewayModels(t *testing.T) {
 		}
 		p, _ := c.Registry().LookupEmbedding("text-embedding-3-small")
 		if p.WireModelID != "text-embedding-3-small" || p.Embedding.DefaultDimensions != 1536 {
-			t.Fatalf("route = %s, dims %d", p, p.Embedding.DefaultDimensions)
+			t.Fatalf("route = %q, dims %d", p.WireModelID, p.Embedding.DefaultDimensions)
 		}
 	})
 
@@ -197,7 +197,7 @@ func TestFromEnv_gatewayModelsRoutesTheWholeList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if e.WireModelID != "b" || e.Gateway != "litellm" || e.Cost != nil {
-		t.Fatalf("embeddings route = %s, cost %v", e, e.Cost)
+		t.Fatalf("embeddings route = %q via %q, cost %v", e.WireModelID, e.Gateway, e.Cost)
 	}
 }
 
