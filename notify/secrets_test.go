@@ -37,11 +37,7 @@ func TestScrubSpellings(t *testing.T) {
 		"ntfy://user:" + asWritten + "@" + host + "/topic?scheme=http": {password, asWritten, "w%2Brd", "p%40ss"},
 		"ntfy://" + host + "/topic?scheme=http&token=" + tokenURL:      {token, tokenURL, "ab%2Bcd", "ab+cd"},
 	} {
-		c, err := notify.NewChannels([]string{u})
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = c.Send("t", "b")
+		err := channels(t, u).Send("t", "b")
 		if err == nil {
 			t.Fatal("a refused credential was accepted")
 		}
@@ -104,14 +100,10 @@ func TestScrubKeepsGenericSettings(t *testing.T) {
 	defer ntfy.Close()
 	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer hook.Close()
-	c, err := notify.NewChannels([]string{
-		"ntfy://" + strings.TrimPrefix(ntfy.URL, "http://") + "/topic?scheme=http",
-		"generic+" + hook.URL + "/hook?contenttype=application/json&messagekey=content&titlekey=subject&auth=hunter2hunter2",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = c.Send("t", "b")
+	err := channels(t,
+		"ntfy://"+strings.TrimPrefix(ntfy.URL, "http://")+"/topic?scheme=http",
+		"generic+"+hook.URL+"/hook?contenttype=application/json&messagekey=content&titlekey=subject&auth=hunter2hunter2",
+	).Send("t", "b")
 	if err == nil {
 		t.Fatal("the ntfy channel accepted the message")
 	}

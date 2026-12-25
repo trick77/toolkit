@@ -36,7 +36,7 @@ const (
 
 // levels maps a Severity onto shoutrrr's level param, which those services
 // turn into their own priority. Normal sets none, so a message without a
-// severity is sent exactly as before: ntfy default, Pushover 0, Gotify the
+// severity goes out at the service's own: ntfy default, Pushover 0, Gotify the
 // application's default. High is Error: ntfy max, Pushover 1, Gotify 8.
 var levels = map[Severity]types.MessageLevel{
 	Low:  types.Debug,
@@ -58,11 +58,8 @@ type Message struct {
 //
 // The URL, not a service built from it once, except where the URL skips TLS
 // verification (see shared): shoutrrr's Service interface does not promise
-// concurrent Sends are safe. v0.8 services (ntfy, gotify, pushover, bark,
-// mattermost) wrote the message's params into their own config, so one
-// message went out under another's title. The fork copies the config per
-// send in every service read at v0.25.1, but a service per send has no state
-// to share whatever a later version does.
+// concurrent Sends are safe, and services that wrote the params into their own
+// config once put a message out under another's title.
 type channel struct {
 	url string
 	// label is "channel 2 (smtp)": the position and the scheme, never more.
@@ -98,11 +95,8 @@ func skipsVerify(q url.Values) bool {
 
 // Channels sends to every configured channel at once.
 //
-// Not shoutrrr's router: it imports every service (see services), holds one
-// service per URL across sends (see channel for when notify does), and
-// returns only once every
-// service has, with no way to answer at the timeout while a send still winds
-// down.
+// Not shoutrrr's router: it imports every service (see services) and holds one
+// service per URL across sends (see channel for when notify does).
 type Channels struct {
 	channels []*channel
 	// secrets are the credential-bearing parts of every URL, scrubbed from
@@ -156,16 +150,11 @@ func (c *Channels) Send(title, body string) error {
 //
 // Every error names its channel and is scrubbed of the URLs' credentials.
 func (c *Channels) SendMessage(m Message) error {
-	var (
-		failed []error
-		labels []string
-	)
+	var failed, labels []string
 	deliveries, _ := c.DeliverMessage(context.Background(), m)
 	for _, d := range deliveries {
 		if d.Err != nil {
-			// %v, not %w: what reaches a log is the scrubbed text, never an
-			// error a caller could unwrap back to shoutrrr's own.
-			failed = append(failed, fmt.Errorf("%s: %s", d.Channel, d.Err.Error()))
+			failed = append(failed, d.Channel+": "+d.Err.Error())
 			labels = append(labels, d.Channel)
 		}
 	}
@@ -175,23 +164,10 @@ func (c *Channels) SendMessage(m Message) error {
 	return &SendError{
 		Failed:  labels,
 		Partial: len(failed) < len(c.channels),
-		Err:     &joined{errs: failed},
+		// Not errors.Join: the text reaches a log line, and a newline in it starts a forged one.
+		Err: errors.New(strings.Join(failed, "; ")),
 	}
 }
-
-// joined is errors.Join on one line: the text reaches a log line, and a
-// newline in it starts a forged one. A pointer, so the error compares.
-type joined struct{ errs []error }
-
-func (j *joined) Error() string {
-	parts := make([]string, len(j.errs))
-	for i, err := range j.errs {
-		parts[i] = err.Error()
-	}
-	return strings.Join(parts, "; ")
-}
-
-func (j *joined) Unwrap() []error { return j.errs }
 
 // oneLine turns the control characters of a server's text (a CR/LF, a
 // right-to-left override) into spaces: it goes into a log line.
@@ -331,6 +307,7 @@ func (c *Channels) report(err error, answered, early bool, stopped string) error
 		// wording, whichever side noticed first.
 		return errors.New(stopped)
 	}
+	// Never wrapped: a caller could unwrap to shoutrrr's own, unscrubbed error.
 	return errors.New(oneLine(c.scrub(err.Error())))
 }
 
@@ -338,9 +315,8 @@ func (c *Channels) report(err error, answered, early bool, stopped string) error
 // URL that skips TLS verification), else through one built afresh. See
 // channel for why it is not built once otherwise.
 //
-// The fork's services take a context and end the send when it does (SMTP
-// included: its connection carries the deadline), so a timeout cancels
-// rather than abandons; v0.8 took none and a send outlived its timeout.
+// The context ends the send, SMTP included (its connection carries the
+// deadline): a timeout cancels rather than abandons.
 func (c *Channels) sendOne(ctx context.Context, ch *channel, m Message) error {
 	service := ch.shared
 	if service == nil {
@@ -351,10 +327,7 @@ func (c *Channels) sendOne(ctx context.Context, ch *channel, m Message) error {
 		}
 	}
 	params := ch.params(m)
-	if s, ok := service.(types.ContextSender); ok {
-		return s.SendContext(ctx, m.Body, &params)
-	}
-	return service.Send(m.Body, &params)
+	return service.(types.ContextSender).SendContext(ctx, m.Body, &params)
 }
 
 // params are one send's, a map per send: generic writes into the params it
