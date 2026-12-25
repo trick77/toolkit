@@ -371,11 +371,12 @@ type wireBlock struct {
 	Input     json.RawMessage `json:"input"`
 }
 
-// parseMessagesResponseWith decodes a non-streamed message.
+// parseMessagesResponseWith decodes a non-streamed message. The response
+// beside an error is refusedReply's.
 func parseMessagesResponseWith(redact redactor, raw json.RawMessage) (*ChatResponse, error) {
 	t, err := decodeMessage(redact, raw)
 	if err != nil {
-		return nil, err
+		return refusedReply(t), err
 	}
 	return &ChatResponse{
 		Content:       t.content,
@@ -741,6 +742,9 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			if json.Unmarshal(ev.Message, &m) == nil {
 				var u wireMessagesUsage
 				if len(m.Usage) > 0 && json.Unmarshal(m.Usage, &u) == nil {
+					// Its output count is a placeholder (1, measured), not a
+					// figure: kept, a cut stream is priced at one output token.
+					u.OutputTokens, u.OutputTokensDetails = nil, nil
 					usage.merge(u)
 					usageRaw = m.Usage
 				}
@@ -792,10 +796,12 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			if ev.Delta.StopReason != "" {
 				stopReason = ev.Delta.StopReason
 			}
-			var u wireMessagesUsage
-			if len(ev.Usage) > 0 && json.Unmarshal(ev.Usage, &u) == nil {
-				usage.merge(u)
+			if jsonPresent(ev.Usage) {
 				usageRaw = ev.Usage
+				var u wireMessagesUsage
+				if json.Unmarshal(ev.Usage, &u) == nil {
+					usage.merge(u)
+				}
 			}
 		case "message_stop":
 			completed = true

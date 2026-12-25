@@ -336,11 +336,21 @@ type turn struct {
 	model                      string
 }
 
-// parseResponsesResponseWith decodes a non-streamed response object.
+// refusedReply is what the accounting keeps of a reply that is no answer: its
+// usage, since the endpoint billed it. nil when it reported none.
+func refusedReply(t turn) *ChatResponse {
+	if !t.usage.Reported() {
+		return nil
+	}
+	return &ChatResponse{Usage: t.usage, Model: t.model}
+}
+
+// parseResponsesResponseWith decodes a non-streamed response object. The
+// response beside an error is refusedReply's.
 func parseResponsesResponseWith(redact redactor, raw json.RawMessage) (*ChatResponse, error) {
 	t, err := decodeResponse(redact, raw)
 	if err != nil {
-		return nil, err
+		return refusedReply(t), err
 	}
 	return &ChatResponse{
 		Content:       t.content,
@@ -355,7 +365,8 @@ func parseResponsesResponseWith(redact redactor, raw json.RawMessage) (*ChatResp
 }
 
 // decodeResponse reads a response object, the body of a non-streamed call or
-// the `response` of a stream's completed event.
+// the `response` of a stream's completed event. A finished reply that is no
+// answer returns its usage beside the error.
 func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	var w wireResponse
 	if err := json.Unmarshal(raw, &w); err != nil {
@@ -424,12 +435,12 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	default:
 		// failed without an error object, queued, in_progress: nothing a
 		// stateless foreground call should ever see, and never an answer.
-		return turn{}, fmt.Errorf("llmwire: %w: response status %q (body: %s)",
+		return turn{model: t.model, usage: t.usage}, fmt.Errorf("llmwire: %w: response status %q (body: %s)",
 			ErrResponseShape, w.Status, bodySnippet(redact, raw))
 	}
 	// A reasoning item alone is no answer: an empty success in all but name.
 	if len(t.calls) == 0 && t.content == "" && t.finish == "stop" {
-		return turn{}, fmt.Errorf("llmwire: %w: response carried no answer and no error (body: %s)",
+		return turn{model: t.model, usage: t.usage}, fmt.Errorf("llmwire: %w: response carried no answer and no error (body: %s)",
 			ErrResponseShape, bodySnippet(redact, raw))
 	}
 	return t, nil
@@ -671,7 +682,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		case "response.completed", "response.incomplete":
 			t, derr := decodeResponse(redact, ev.Response)
 			if derr != nil {
-				frameErr = derr
+				frameErr, res.Usage = derr, t.usage
 				break
 			}
 			completed = true
