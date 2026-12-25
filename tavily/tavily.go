@@ -199,11 +199,12 @@ func (c *Client) Search(ctx context.Context, q Query) ([]Result, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
+	if resp.StatusCode != http.StatusOK {
+		// Whatever came of the body, the status says it.
+		return nil, &Error{Status: resp.StatusCode, Body: fmt.Sprintf("%.200s", strings.TrimSpace(string(raw)))}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("tavily reply unreadable: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &Error{Status: resp.StatusCode, Body: fmt.Sprintf("%.200s", strings.TrimSpace(string(raw)))}
 	}
 	if int64(len(raw)) > c.maxBody {
 		// Cut JSON would only read as unreadable: say what happened.

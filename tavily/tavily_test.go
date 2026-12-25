@@ -160,6 +160,21 @@ func TestSearchErrors(t *testing.T) {
 	}
 }
 
+// A refusal cut mid-body is still that refusal.
+func TestSearchCutErrorBodyKeepsTheStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, "slow down")
+	}))
+	defer srv.Close()
+	_, err := New(testKey, WithBaseURL(srv.URL)).Search(context.Background(), Query{Text: "x"})
+	var apiErr *Error
+	if !errors.Is(err, ErrLimit) || !errors.As(err, &apiErr) || apiErr.Body != "slow down" {
+		t.Fatalf("err = %v, want ErrLimit with the body's start", err)
+	}
+}
+
 func TestSearchUnreadableReplies(t *testing.T) {
 	f := newFake(t, http.StatusOK, `<html>gateway</html>`)
 	if _, err := f.client().Search(context.Background(), Query{Text: "x"}); err == nil || !strings.Contains(err.Error(), "unreadable") {
