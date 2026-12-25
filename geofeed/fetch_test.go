@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -175,20 +174,6 @@ func TestFetch_bodyWithoutEntry(t *testing.T) {
 			t.Errorf("%q: got %q, err %v, want %v", body, b, err, want)
 		}
 	}
-}
-
-func TestRetryAfter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) { // a still clock
-		for h, want := range map[string]time.Duration{
-			"": 0, "120": 2 * time.Minute, " 5 ": 5 * time.Second, "0": 0, "-3": 0, "soon": 0, "99999999999999999999": 0,
-			time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat): 90 * time.Second,
-			time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat):       0,
-		} {
-			if got := retryAfter(h); got != want {
-				t.Errorf("%q: %v, want %v", h, got, want)
-			}
-		}
-	})
 }
 
 func TestFetch_endsWithItsContext(t *testing.T) {

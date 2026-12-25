@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -370,6 +371,7 @@ func TestGet_429WaitsOnceThenFails(t *testing.T) {
 		{"longer than the wait", "30", 30 * time.Second, nil, 1},
 		{"within the wait", "3", 3 * time.Second, []time.Duration{3 * time.Second}, 2},
 		{"no Retry-After", "", 0, []time.Duration{defaultRateLimitWait}, 2},
+		{"past what a Duration holds", "9999999999", math.MaxInt64, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var waited []time.Duration

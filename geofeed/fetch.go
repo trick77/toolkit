@@ -12,11 +12,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/trick77/toolkit/internal/netguard"
+	"github.com/trick77/toolkit/internal/retryafter"
 )
 
 const (
@@ -60,7 +60,7 @@ func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, &StatusError{Code: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		return nil, &StatusError{Code: resp.StatusCode, RetryAfter: retryafter.Parse(resp.Header.Get("Retry-After"), time.Now())}
 	}
 	b, err := readBody(resp)
 	if err != nil {
@@ -74,18 +74,6 @@ func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 	default:
 		return b, ErrNoFeed
 	}
-}
-
-// retryAfter reads the header in either form, seconds or a date (RFC 9110 §10.2.3); 0 without a usable one.
-func retryAfter(h string) time.Duration {
-	h = strings.TrimSpace(h)
-	if n, err := strconv.ParseInt(h, 10, 32); err == nil {
-		return max(0, time.Duration(n)*time.Second)
-	}
-	if t, err := http.ParseTime(h); err == nil {
-		return max(0, time.Until(t))
-	}
-	return 0
 }
 
 // checkURL refuses what a geofeed URL must not be: anything but https, another port than 443, credentials.

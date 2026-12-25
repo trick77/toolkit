@@ -303,7 +303,7 @@ see in the profile comment, whether or not it matched.
 | unmodelled usage fields (image/video tokens, web-search counts) | `Usage.Raw` |
 | non-streaming route withholds headers until the whole answer is ready (retired mimo-v2.5-pro 25-64s, mimo-v2.6-pro 60s+ tail) | `client.go` `RawPost`, "Bounded by the WHOLE-CALL cap" |
 | HTTP/2 negotiated, so `Transport.ResponseHeaderTimeout` is inert | `client.go` `New`, `stream.go` guard comment |
-| `Retry-After` as seconds or HTTP-date; past date is 0 | `errors.go` `retryAfter` |
+| `Retry-After` as seconds or HTTP-date; past date is 0 | `internal/retryafter` |
 | empty `Authorization` header rejected; send none instead | `client.go` `Config.APIKey` |
 | key echoed back inside error bodies or `url.Error` text | `errors.go` `Redact`, `Client.scrub` |
 | parts-array content rejected by a text-only model; plain string when there are no parts | `render.go` `renderMessages` |
