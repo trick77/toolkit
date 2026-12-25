@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testKey = "test-key"
@@ -170,6 +171,25 @@ func TestSearchUnreadableReplies(t *testing.T) {
 	c.maxBody = 1024
 	if _, err := c.Search(context.Background(), Query{Text: "x"}); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("oversized reply: err = %v", err)
+	}
+}
+
+// A server that never answers does not hold a caller whose context has no
+// deadline.
+func TestSearchIsBounded(t *testing.T) {
+	hold := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	// Deferred after Close, so it runs first and frees the handler.
+	defer close(hold)
+	_, err := New(testKey, WithBaseURL(srv.URL), WithTimeout(20*time.Millisecond)).Search(context.Background(), Query{Text: "x"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline", err)
 	}
 }
 

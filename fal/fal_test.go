@@ -12,8 +12,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/trick77/toolkit/internal/netguard"
 )
 
 const (
@@ -50,7 +53,14 @@ type fake struct {
 	// blocks each poll until it is closed or the caller gives up.
 	polled chan struct{}
 	hold   chan struct{}
-	file   []byte
+	// holdAt names the handler hold blocks: "submit", "status", "result" or
+	// "file".
+	holdAt string
+	// statusFails and resultFails are how many of the first polls and result
+	// reads answer 502.
+	statusFails, resultFails int
+	results                  int
+	file                     []byte
 }
 
 func newFake(t *testing.T) *fake {
@@ -68,7 +78,33 @@ func newFake(t *testing.T) *fake {
 
 func (f *fake) client(opts ...Option) *Client {
 	opts = append([]Option{WithBaseURL(f.srv.URL), WithPollInterval(time.Millisecond)}, opts...)
-	return New(testKey, opts...)
+	c := New(testKey, opts...)
+	// The fake's file host is on loopback.
+	c.fetchControl = nil
+	return c
+}
+
+// blockAt makes the named handler hang until the test ends or its caller
+// gives up.
+func (f *fake) blockAt(handler string) {
+	f.hold, f.holdAt = make(chan struct{}), handler
+	// Registered after the server's Close, so it runs first and frees the
+	// handler.
+	f.t.Cleanup(func() { close(f.hold) })
+}
+
+// held blocks when handler is the one blockAt named; false when the caller
+// gave up.
+func (f *fake) held(handler string, r *http.Request) bool {
+	if f.hold == nil || f.holdAt != handler {
+		return true
+	}
+	select {
+	case <-f.hold:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
 }
 
 func (f *fake) authed(w http.ResponseWriter, r *http.Request) bool {
@@ -91,6 +127,9 @@ func (f *fake) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.submitPath, f.payload = r.URL.Path, payload
 	f.mu.Unlock()
+	if !f.held("submit", r) {
+		return
+	}
 	if f.submitStatus != 0 {
 		w.WriteHeader(f.submitStatus)
 		_, _ = io.WriteString(w, f.submitBody)
@@ -111,7 +150,8 @@ func (f *fake) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.polls++
-	done := f.polls > f.pending
+	failing := f.polls <= f.statusFails
+	done := f.polls-f.statusFails > f.pending
 	f.mu.Unlock()
 	if f.polled != nil {
 		select {
@@ -119,14 +159,12 @@ func (f *fake) handleStatus(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 	}
-	if f.hold != nil {
-		select {
-		case <-f.hold:
-		case <-r.Context().Done():
-			return
-		}
+	if !f.held("status", r) {
+		return
 	}
 	switch {
+	case failing:
+		http.Error(w, "bad gateway", http.StatusBadGateway)
 	case f.status != "":
 		_, _ = io.WriteString(w, f.status)
 	case done:
@@ -138,6 +176,17 @@ func (f *fake) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (f *fake) handleResult(w http.ResponseWriter, r *http.Request) {
 	if !f.authed(w, r) {
+		return
+	}
+	f.mu.Lock()
+	f.results++
+	failing := f.results <= f.resultFails
+	f.mu.Unlock()
+	if !f.held("result", r) {
+		return
+	}
+	if failing {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return
 	}
 	if f.result != "" {
@@ -153,6 +202,9 @@ func (f *fake) handleFile(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.fileAuth, f.fileFetched = r.Header.Get("Authorization"), true
 	f.mu.Unlock()
+	if !f.held("file", r) {
+		return
+	}
 	w.Header().Set("Content-Type", "image/png")
 	_, _ = w.Write(f.file)
 }
@@ -268,6 +320,20 @@ func TestGenerateEdit(t *testing.T) {
 	}
 	if img.CostNanoUSD != 45_000_000 {
 		t.Errorf("cost = %d, want output plus one base megapixel", img.CostNanoUSD)
+	}
+}
+
+// One side given completes from the base's shape, not to a square.
+func TestGenerateEditWithOneSide(t *testing.T) {
+	f := newFake(t)
+	img, err := f.client().Generate(context.Background(), Request{
+		Prompt: "at night", Width: 1536, Base: &Base{Bytes: pngBytes(t, 1600, 900)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Width != 1536 || img.Height != 864 {
+		t.Errorf("size = %dx%d, want 1536x864", img.Width, img.Height)
 	}
 }
 
@@ -436,13 +502,130 @@ func TestGenerateCanceled(t *testing.T) {
 
 func TestGeneratePollTimeout(t *testing.T) {
 	f := newFake(t)
-	f.hold = make(chan struct{})
-	// Registered after the server's Close, so it runs first and frees the
-	// handler.
-	t.Cleanup(func() { close(f.hold) })
+	f.blockAt("status")
 	_, err := f.client(WithPollTimeout(20*time.Millisecond)).Generate(context.Background(), Request{Prompt: "x"})
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err = %v, want a poll timeout", err)
+	}
+	// fal took the request: the error says which one.
+	var reqErr *RequestError
+	if !errors.As(err, &reqErr) || reqErr.RequestID != "req-1" {
+		t.Fatalf("err = %v, want a RequestError for req-1", err)
+	}
+}
+
+// No call hangs on a server that never answers, even with a context without
+// a deadline: each step has its own bound.
+func TestCallsAreBounded(t *testing.T) {
+	short := 20 * time.Millisecond
+	for name, tc := range map[string]struct {
+		opt       Option
+		afterTook bool
+	}{
+		"submit": {WithSubmitTimeout(short), false},
+		"result": {WithResultTimeout(short), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			f.blockAt(name)
+			_, err := f.client(tc.opt).Generate(context.Background(), Request{Prompt: "x"})
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want a deadline", err)
+			}
+			var reqErr *RequestError
+			if errors.As(err, &reqErr) != tc.afterTook {
+				t.Fatalf("err = %v, RequestError wanted: %v", err, tc.afterTook)
+			}
+		})
+	}
+	t.Run("fetch", func(t *testing.T) {
+		f := newFake(t)
+		f.blockAt("file")
+		_, _, err := f.client(WithFetchTimeout(short)).Fetch(context.Background(), f.srv.URL+"/files/out.png")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want a deadline", err)
+		}
+	})
+}
+
+// One failed read after the submit must not lose a picture fal renders and
+// bills: a transient failure is read again.
+func TestGenerateRetriesTransientFailures(t *testing.T) {
+	for name, set := range map[string]func(*fake){
+		"poll":   func(f *fake) { f.statusFails = 1 },
+		"result": func(f *fake) { f.resultFails = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			set(f)
+			img, err := f.client().Generate(context.Background(), Request{Prompt: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if img.URL != f.srv.URL+"/files/out.png" {
+				t.Errorf("image = %+v", img)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.polls != 1+f.statusFails || f.results != 1+f.resultFails {
+				t.Errorf("polls = %d, result reads = %d", f.polls, f.results)
+			}
+		})
+	}
+}
+
+// An answer that will not change is not read again, and names the request.
+func TestGenerateDoesNotRetryRefusals(t *testing.T) {
+	f := newFake(t)
+	f.result = `not json`
+	_, err := f.client().Generate(context.Background(), Request{Prompt: "x"})
+	var reqErr *RequestError
+	if !errors.As(err, &reqErr) || reqErr.RequestID != "req-1" || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("err = %v, want a RequestError for req-1", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.results != 1 {
+		t.Errorf("result read %d times", f.results)
+	}
+}
+
+// Fetch reaches public addresses only: the URL comes from a reply, and a
+// redirect may point anywhere.
+func TestFetchRefusesNonPublicAddresses(t *testing.T) {
+	f := newFake(t)
+	for _, target := range []string{f.srv.URL + "/files/out.png", "http://192.168.1.10/x.png", "http://169.254.169.254/latest"} {
+		_, _, err := New(testKey).Fetch(context.Background(), target)
+		if err == nil || !strings.Contains(err.Error(), "non-public") {
+			t.Errorf("%s: err = %v, want a refusal", target, err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fileFetched {
+		t.Error("the loopback file host was reached")
+	}
+}
+
+// The guard judges every connection, so a public-looking URL cannot redirect
+// into the LAN.
+func TestFetchRefusesRedirectToNonPublicAddress(t *testing.T) {
+	f := newFake(t)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://192.168.1.10/x.png", http.StatusFound)
+	}))
+	defer redirect.Close()
+	c := f.client()
+	// Lets the first hop reach the loopback redirector, guards the rest.
+	c.fetchControl = func(network, address string, conn syscall.RawConn) error {
+		if strings.HasPrefix(address, "127.0.0.1:") {
+			return nil
+		}
+		return netguard.Control(network, address, conn)
+	}
+	_, _, err := c.Fetch(context.Background(), redirect.URL+"/x.png")
+	if err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Fatalf("err = %v, want a refusal", err)
 	}
 }
 
@@ -483,7 +666,9 @@ func TestFetchSniffsTheType(t *testing.T) {
 		_, _ = w.Write(file)
 	}))
 	defer srv.Close()
-	_, mime, err := New(testKey).Fetch(context.Background(), srv.URL+"/x")
+	c := New(testKey)
+	c.fetchControl = nil
+	_, mime, err := c.Fetch(context.Background(), srv.URL+"/x")
 	if err != nil || mime != "image/png" {
 		t.Fatalf("mime = %q, err = %v", mime, err)
 	}
