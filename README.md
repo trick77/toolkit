@@ -56,8 +56,8 @@ mux.Handle("/mcp", h)
 
 What `Server` covers beyond the tools:
 
-- **Per-request text**: `InstructionsFunc` and a tool's `DescriptionFunc` are built per request, e.g. a hint naming
-  the user's own data; `ToolsTTL` tells clients how long to cache the list (default 1 h).
+- **Per-request text**: `InstructionsFunc` is built per request, e.g. a hint naming the user's own data; `ToolsTTL`
+  tells clients how long to cache the list (default 1 h).
 - **Origin and auth**: a request with an `Origin` header is refused unless it matches `AllowedOrigin`; `Auth` wraps
   the handler after that check, so a foreign page learns nothing about the token.
 - **Caller identity**: `UserHeader` names a trusted header whose value tools read with `mcpserver.User(ctx)`.
@@ -120,10 +120,7 @@ A message takes at most `SendTimeout` (45 s) over all channels; what is still ou
 sets the priority on ntfy, Pushover and Gotify unless the URL sets one, and changes nothing elsewhere.
 
 Six services: `smtp`, `ntfy`, `pushover`, `gotify`, `telegram` and `generic` (webhooks, `generic+https://…`);
-`notify.Schemes()` lists them for a config error to show. Another of shoutrrr's is a line in the `services` map of
-`notify/services.go` plus its package import, and its entries where they apply: `hostSecrets`, `placeholderUsers`
-and `settingKeys` (what the scrub keeps or removes), `leveled` (whether a severity sets its priority) and
-`insecureKeys` (its TLS-skip key).
+`notify.Schemes()` lists them for a config error to show.
 
 ## Development
 
