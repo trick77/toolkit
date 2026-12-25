@@ -30,13 +30,14 @@ const (
 	defaultMaxTextBytes = 24 * 1024
 	// defaultToolsTTL is how long a client may cache tools/list and discovery: a static tool set, an hour.
 	defaultToolsTTL = time.Hour
-	// maxFilesBytes bounds one result's text files together, so a reply of text files stays under the 4 MiB a
-	// client caps it at (loom does) and the text always arrives. It is also the default budget for images and for
-	// binary files, each their own: a client taking several kinds in one reply sizes its cap to their sum, with
-	// images and binary files at 4/3 (base64).
+	// maxFilesBytes bounds one result's text files together as JSON writes them, so a reply of text files stays under the 4 MiB a
+	// client caps it at (loom does) and the text always arrives.
 	maxFilesBytes = 3 << 20
+	// defaultMediaBytes is the default budget for images and for binary files, each their own: 3.75 MiB as base64,
+	// the rest of the 4 MiB is the text's and Structured's. A client taking several kinds in one reply sizes its
+	// cap to their sum.
+	defaultMediaBytes = 3<<20 - 192<<10
 	// maxStructuredBytes bounds one result's Structured values together, encoded: a status list, not a payload.
-	// It keeps a reply with full image and file budgets under the client's 4 MiB cap.
 	maxStructuredBytes = 64 << 10
 )
 
@@ -61,11 +62,12 @@ type Server struct {
 	ToolTimeout time.Duration
 	// MaxTextBytes caps one tool's text, cut at a line and marked; 0 is 24 KiB.
 	MaxTextBytes int
-	// MaxImageBytes bounds one result's images together; 0 is 3 MiB, so a reply stays under a 4 MiB client cap.
-	// A server whose client takes larger replies (loom's artifact servers) raises it.
+	// MaxImageBytes bounds one result's images together in raw bytes, sent as base64 at 4/3; 0 is 2.8 MiB, so a
+	// reply stays under a 4 MiB client cap. A server whose client takes larger replies (loom's artifact servers)
+	// raises it.
 	MaxImageBytes int
-	// MaxBlobBytes bounds one result's binary files (File.Data) together in raw bytes, sent as base64 at 4/3; 0 is
-	// 3 MiB. Text files and images keep their own budgets. A server whose client takes larger replies raises it.
+	// MaxBlobBytes is the same for one result's binary files (File.Data). Text files and images keep their own
+	// budgets.
 	MaxBlobBytes int
 	// AllowedOrigin is a base URL whose scheme://host[:port] is the one browser Origin accepted. Empty refuses
 	// every request that carries an Origin: server-to-server callers send none.
@@ -85,7 +87,7 @@ type Tool struct {
 	Description string
 	// DescriptionFunc, when set, replaces Description in tools/list, built per request.
 	DescriptionFunc func(ctx context.Context) string
-	Schema          map[string]any // input JSON schema; ObjectSchema builds the usual closed object
+	Schema          map[string]any // input JSON schema, nil for no arguments; ObjectSchema builds the usual closed object
 	ReadOnly        bool           // annotations.readOnlyHint
 	OpenWorld       bool           // annotations.openWorldHint: the tool reaches beyond the server's own data
 	// MaxArgBytes bounds this tool's arguments; 0 is 1 MiB. A tool that takes an image as an argument (base64)
@@ -192,6 +194,9 @@ func DecodeArgs(raw json.RawMessage, into any) error {
 
 // ObjectSchema is a closed JSON object schema.
 func ObjectSchema(props map[string]any, required ...string) map[string]any {
+	if props == nil {
+		props = map[string]any{}
+	}
 	s := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 	if len(required) > 0 {
 		s["required"] = required
@@ -222,10 +227,10 @@ func New(s Server) http.Handler {
 		ttlMs: s.ToolsTTL.Milliseconds(), timeout: s.ToolTimeout, maxText: s.MaxTextBytes, maxImages: s.MaxImageBytes,
 		maxBlobs: s.MaxBlobBytes, maxBody: defaultMaxBodyBytes}
 	if h.maxImages <= 0 {
-		h.maxImages = maxFilesBytes
+		h.maxImages = defaultMediaBytes
 	}
 	if h.maxBlobs <= 0 {
-		h.maxBlobs = maxFilesBytes
+		h.maxBlobs = defaultMediaBytes
 	}
 	for _, t := range s.Tools {
 		h.maxBody = max(h.maxBody, t.MaxArgBytes+argEnvelopeBytes)
@@ -316,13 +321,17 @@ func (h *handler) toolDefs(ctx context.Context) []map[string]any {
 		if t.DescriptionFunc != nil {
 			desc = t.DescriptionFunc(ctx)
 		}
+		schema := t.Schema
+		if schema == nil { // MCP wants an object, and a client may refuse the whole list over one null
+			schema = ObjectSchema(nil)
+		}
 		// The title goes out twice: top-level for the current spec, annotations.title for clients that still read
 		// the older place. Dropping either loses the title for those clients.
 		out = append(out, map[string]any{
 			"name":        t.Name,
 			"title":       t.Title,
 			"description": desc,
-			"inputSchema": t.Schema,
+			"inputSchema": schema,
 			"annotations": map[string]any{"title": t.Title, "readOnlyHint": t.ReadOnly, "openWorldHint": t.OpenWorld},
 		})
 	}
@@ -465,14 +474,23 @@ func (h *handler) structuredContent(tool string, in map[string]any) (out map[str
 func (h *handler) fileContent(files []File) (out []map[string]any, dropped []string, blobBytes int) {
 	textBytes := 0
 	for _, f := range files {
-		// []byte: encoding/json writes standard base64 itself, the MCP blob encoding.
-		used, limit, key, val, size := &textBytes, maxFilesBytes, "text", any(f.Text), len(f.Text)
+		var (
+			used  *int
+			limit int
+			key   string
+			val   any
+			size  int
+		)
 		if len(f.Data) > 0 {
+			// []byte: encoding/json writes standard base64 itself, the MCP blob encoding.
 			used, limit, key, val, size = &blobBytes, h.maxBlobs, "blob", f.Data, len(f.Data)
 			if f.MimeType == "" {
 				dropped = append(dropped, f.Name+" (no type)")
 				continue
 			}
+		} else {
+			encoded, _ := json.Marshal(f.Text) // a string always encodes
+			used, limit, key, val, size = &textBytes, maxFilesBytes, "text", json.RawMessage(encoded), len(encoded)-len(`""`)
 		}
 		if *used+size > limit {
 			dropped = append(dropped, f.Name+" (too large)")
