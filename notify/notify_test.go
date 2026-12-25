@@ -56,6 +56,7 @@ func TestUnsupportedServices(t *testing.T) {
 		"nope://x:s3cretpw@y":                    "channel 1 (nope): unsupported service",
 		"ntfy+https://s3cretpw@ntfy.sh/t":        "channel 1 (ntfy+https): invalid URL", // no custom form
 		"ntfy://ntfy.sh/t?s3cretpw#":             "channel 1 (ntfy): invalid URL",       // the "#" would vanish
+		"ntfy://ntfy.sh/t?token=s3cret#pw":       "channel 1 (ntfy): invalid URL",       // and what follows it
 	} {
 		_, err := notify.NewChannels([]string{in})
 		if err == nil || err.Error() != want {
