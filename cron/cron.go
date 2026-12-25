@@ -23,6 +23,10 @@ const longGapHorizon = 400 * 24 * time.Hour
 // leapGapHorizon reaches a leap year from anywhere, across a century year without one (2100).
 const leapGapHorizon = 9 * 366 * 24 * time.Hour
 
+// weekdayGapHorizon reaches a year in which any date falls on any weekday: 29 February meets a given one every 28
+// years, 40 across a century year without one.
+const weekdayGapHorizon = 41 * 366 * 24 * time.Hour
+
 // resolveAttempts bounds the draws for a template whose free fields can land
 // too close together ("twice a day" drawing 10:xx and 19:xx).
 const resolveAttempts = 50
@@ -297,7 +301,8 @@ func (s Spec) NextRuns(after time.Time, loc *time.Location, n int) []time.Time {
 // fewer than two fall in it. The horizon is eight days; 400 for a spec that
 // names days of the month or months, whose close pairs come once a month or a
 // year; nine years for one that names the 29th of February, next to the 1st
-// of March only in a leap year. It reads the wall clock's slots, not elapsed
+// of March only in a leap year; 41 for one that names days of the month and
+// weekdays, which meet only in some years. It reads the wall clock's slots, not elapsed
 // time: 20:00 to 08:00 is twelve hours even on the night a daylight-saving
 // switch makes it eleven, and 02:30 to 14:30 on the day 02:30 does not exist.
 func (s Spec) MinGap(from time.Time, loc *time.Location) time.Duration {
@@ -308,6 +313,8 @@ func (s Spec) MinGap(from time.Time, loc *time.Location) time.Duration {
 func (s Spec) gap(from time.Time, loc *time.Location, floor time.Duration) time.Duration {
 	gap := longGapHorizon
 	switch {
+	case !s.domAll && !s.dowAll:
+		gap = weekdayGapHorizon
 	case s.domStar && s.domAll && s.monthAll:
 		gap = gapHorizon
 	case !s.domAll && s.dom.has(29) && s.month.has(2):

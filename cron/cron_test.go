@@ -215,6 +215,20 @@ func TestMinGapReachesALeapYear(t *testing.T) {
 	}
 }
 
+// A date and a weekday are neighbours only in some years: the 2nd of June is a Sunday in 2030, 31 July to 1 August
+// is Monday to Tuesday in 2028, and 29 February is a Tuesday in 2028 and then not before 2056.
+func TestMinGapSeesADateMeetAWeekday(t *testing.T) {
+	for expr, from := range map[string]time.Time{
+		"0 0,23 2 6 1":       time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC),
+		"0 0,23 */2 7,8 1,2": time.Date(2028, 9, 1, 0, 0, 0, 0, time.UTC),
+		"0 0,23 29 2 1":      time.Date(2028, 4, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		if got := mustCron(t, expr).MinGap(from, time.UTC); got != time.Hour {
+			t.Errorf("MinGap(%q) = %v, want 1h", expr, got)
+		}
+	}
+}
+
 func TestNextRunsCount(t *testing.T) {
 	spec := mustCron(t, "0 9 * * *")
 	for _, n := range []int{-1, 0} {
