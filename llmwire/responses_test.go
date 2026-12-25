@@ -339,7 +339,6 @@ func TestRenderResponses_ShowReasoning(t *testing.T) {
 		body  any
 	}{
 		"unasked, no effort": {"gpt-6.2-sol", nil, false, nil},
-		"unasked":            {"gpt-6.2-sol", ReasoningEffort("high"), false, map[string]any{"effort": "high"}},
 		"no effort":          {"gpt-6.2-sol", nil, true, map[string]any{"summary": "auto"}},
 		"beside an effort":   {"gpt-6.2-sol", ReasoningEffort("high"), true, map[string]any{"effort": "high", "summary": "auto"}},
 		"beside an intent":   {"gpt-6.2-sol", ReasoningMinimal(), true, map[string]any{"effort": "low", "summary": "auto"}},

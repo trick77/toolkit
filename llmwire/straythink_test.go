@@ -49,8 +49,9 @@ func TestChat_StrayCloseTagIsLeftAloneWithoutTheBit(t *testing.T) {
 	  "message":{"content":"a</think>b"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 	srv := jsonServer(t, 200, body)
 	resp, _, err := clientOn(t, srv.URL).Chat(context.Background(), ChatRequest{
-		Model:    "mimo-v2.6-pro",
-		Messages: []Message{User("hi")},
+		Model:     "mimo-v2.6-pro",
+		Messages:  []Message{User("hi")},
+		Reasoning: ReasoningOff(),
 	})
 	if err != nil {
 		t.Fatalf("Chat: %v", err)

@@ -3,11 +3,8 @@ package llmwire
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -19,58 +16,40 @@ const multiDoc = `providers:
   b: {}
 profiles:
   - id: ma1
-    display_name: MA1
     wire_model_id: ma1
     provider: a
     max_tokens_param: max_tokens
     streaming: {supported: true, accepts_stream_options: true}
   - id: ma2
-    display_name: MA2
     wire_model_id: ma2
     provider: a
     max_tokens_param: max_tokens
   - id: mb
-    display_name: MB
     wire_model_id: mb
     provider: b
     max_tokens_param: max_tokens
   - id: other
-    display_name: Other
     wire_model_id: other
     provider: b
     max_tokens_param: max_tokens
 `
 
-type seenCall struct {
-	path, auth, session string
-}
-
-// recordingServer answers every chat request with goodCompletion (or an SSE
-// equivalent when asked to stream) and records who was asked.
-func recordingServer(t *testing.T) (*httptest.Server, func() []seenCall) {
+// recordingServer answers every chat request with goodCompletion, or hiStream when
+// asked to stream.
+func recordingServer(t *testing.T) *testServer {
 	t.Helper()
-	var mu sync.Mutex
-	var calls []seenCall
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		calls = append(calls, seenCall{path: r.URL.Path, auth: r.Header.Get("Authorization"), session: r.Header.Get(HeaderSessionID)})
-		mu.Unlock()
-		if strings.Contains(string(body), `"stream":true`) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	return serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") == "text/event-stream" {
+			sseHandler(hiStream, reply{})(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
+		reply{}.preamble(w, "application/json", http.StatusOK)
 		_, _ = w.Write([]byte(goodCompletion))
-	}))
-	t.Cleanup(srv.Close)
-	return srv, func() []seenCall { mu.Lock(); defer mu.Unlock(); return append([]seenCall(nil), calls...) }
+	})
 }
 
 func TestFromEnvModels_RoutesEachModelToItsProvider(t *testing.T) {
-	srvA, seenA := recordingServer(t)
-	srvB, seenB := recordingServer(t)
+	srvA, srvB := recordingServer(t), recordingServer(t)
 	reg := registryFrom(t, multiDoc)
 	c, err := FromEnvModels(Config{Registry: reg, Lookup: mapLookup(map[string]string{
 		"LLMWIRE_A_BASE_URL": srvA.URL, "LLMWIRE_A_API_KEY": "ka",
@@ -94,21 +73,22 @@ func TestFromEnvModels_RoutesEachModelToItsProvider(t *testing.T) {
 	}
 	_ = s.Close()
 
-	a, b := seenA(), seenB()
+	a, b := srvA.requests(), srvB.requests()
 	if len(a) != 3 || len(b) != 1 {
 		t.Fatalf("host a saw %d calls, b saw %d; want 3 and 1", len(a), len(b))
 	}
-	for _, call := range a {
-		if call.auth != "Bearer ka" {
-			t.Errorf("host a got %q", call.auth)
+	session := a[0].Header.Get(HeaderSessionID)
+	for _, r := range a {
+		if auth := r.Header.Get("Authorization"); auth != "Bearer ka" {
+			t.Errorf("host a got %q", auth)
 		}
 		// One opencode identity per provider: every call to a shares it.
-		if call.session == "" || call.session != a[0].session {
-			t.Errorf("host a session %q, want one id for the provider (%q)", call.session, a[0].session)
+		if got := r.Header.Get(HeaderSessionID); got == "" || got != session {
+			t.Errorf("host a session %q, want one id for the provider (%q)", got, session)
 		}
 	}
-	if b[0].auth != "Bearer kb" || b[0].session != "" {
-		t.Errorf("host b got %+v; its provider does not emulate opencode", b[0])
+	if h := b[0].Header; h.Get("Authorization") != "Bearer kb" || h.Get(HeaderSessionID) != "" {
+		t.Errorf("host b got %v; its provider does not emulate opencode", h)
 	}
 
 	// One client, one set of counters, whichever host ran the call.
@@ -136,8 +116,7 @@ func TestFromEnvModels_LineAndItsVersionAreOneModel(t *testing.T) {
 }
 
 func TestFromEnvModels_RefusesAModelItWasNotGiven(t *testing.T) {
-	srvA, _ := recordingServer(t)
-	srvB, seenB := recordingServer(t)
+	srvA, srvB := recordingServer(t), recordingServer(t)
 	reg := registryFrom(t, multiDoc)
 	c, err := FromEnvModels(Config{Registry: reg, Lookup: mapLookup(map[string]string{
 		"LLMWIRE_A_BASE_URL": srvA.URL, "LLMWIRE_A_API_KEY": "ka",
@@ -162,7 +141,7 @@ func TestFromEnvModels_RefusesAModelItWasNotGiven(t *testing.T) {
 	if _, _, err := c.Embed(context.Background(), EmbedRequest{Model: "other", Inputs: []string{"x"}}); !errors.As(err, &nc) {
 		t.Errorf("Embed: err = %v", err)
 	}
-	if len(seenB()) != 0 {
+	if len(srvB.requests()) != 0 {
 		t.Error("a refused model reached the wire")
 	}
 
@@ -196,7 +175,7 @@ func TestFromEnvModels_RefusesAModelItWasNotGiven(t *testing.T) {
 // no_api_key is per profile: one provider can carry a keyed and a keyless
 // model, and each must go out as its own profile says.
 func TestFromEnvModels_KeyedAndKeylessOnOneProvider(t *testing.T) {
-	srv, seen := recordingServer(t)
+	srv := recordingServer(t)
 	reg := registryFrom(t, `providers:
   h: {}
 profiles:
@@ -221,9 +200,12 @@ profiles:
 			t.Fatalf("%s: %v", m, err)
 		}
 	}
-	got := seen()
-	if len(got) != 2 || got[0].auth != "Bearer kh" || got[1].auth != "" {
-		t.Errorf("calls = %+v; want the key on keyed only", got)
+	got := srv.requests()
+	if len(got) != 2 {
+		t.Fatalf("saw %d calls, want 2", len(got))
+	}
+	if keyed, keyless := got[0].Header.Get("Authorization"), got[1].Header.Get("Authorization"); keyed != "Bearer kh" || keyless != "" {
+		t.Errorf("keyed sent %q, keyless %q; want the key on keyed only", keyed, keyless)
 	}
 }
 
@@ -259,7 +241,7 @@ func TestFromEnvModels_NamesEveryMissingVariable(t *testing.T) {
 }
 
 func TestFromEnvModels_ExplicitEndpoint(t *testing.T) {
-	srv, seen := recordingServer(t)
+	srv := recordingServer(t)
 	reg := registryFrom(t, multiDoc)
 	// Wiring the endpoint by hand, as with FromEnv: no variables, one host.
 	c, err := FromEnvModels(Config{Registry: reg, BaseURL: srv.URL, APIKey: "k", Lookup: mapLookup(nil)}, "ma1", "mb")
@@ -271,8 +253,12 @@ func TestFromEnvModels_ExplicitEndpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := seen(); len(got) != 2 || got[0].auth != "Bearer k" {
-		t.Errorf("calls = %+v", got)
+	got := srv.requests()
+	if len(got) != 2 {
+		t.Fatalf("saw %d calls, want 2", len(got))
+	}
+	if auth := got[0].Header.Get("Authorization"); auth != "Bearer k" {
+		t.Errorf("Authorization = %q", auth)
 	}
 
 	// One explicit key across two providers would hand one vendor's key to
@@ -288,7 +274,7 @@ func TestFromEnvModels_ExplicitEndpoint(t *testing.T) {
 // The single-model constructor is untouched: a FromEnv client still serves any
 // model on its host.
 func TestFromEnv_StillServesAnyModel(t *testing.T) {
-	srv, _ := recordingServer(t)
+	srv := recordingServer(t)
 	reg := registryFrom(t, multiDoc)
 	c, err := FromEnv("mb", Config{Registry: reg, BaseURL: srv.URL})
 	if err != nil {

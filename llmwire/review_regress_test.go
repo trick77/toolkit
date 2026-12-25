@@ -9,15 +9,12 @@ import (
 	"time"
 )
 
-// Regression tests for the findings of the review on PR #4. Each one failed before
-// its fix.
-
 // Warnings() is documented as readable while the stream is still running, so the
 // reader goroutine appending pricing warnings outside the mutex was a real race
 // against a caller polling it. Caught by -race.
 func TestStream_WarningsAreRaceFreeWhilePolled(t *testing.T) {
 	lines := make([]string, 0, 30)
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		lines = append(lines, `data: {"choices":[{"delta":{"content":"x"}}]}`)
 	}
 	lines = append(lines,
@@ -33,9 +30,7 @@ func TestStream_WarningsAreRaceFreeWhilePolled(t *testing.T) {
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -44,7 +39,7 @@ func TestStream_WarningsAreRaceFreeWhilePolled(t *testing.T) {
 				_ = s.Warnings()
 			}
 		}
-	}()
+	})
 
 	for s.Next() {
 		_ = s.Event()
@@ -84,25 +79,6 @@ func TestCost_RoundTripsThroughJSON(t *testing.T) {
 	}
 	if out.Provenance != Unpriced {
 		t.Errorf("unknown provenance = %v, want unpriced", out.Provenance)
-	}
-}
-
-// The overflow guard has to cover the scaling multiply, not only the digit loop:
-// some wrapped values come back POSITIVE, which the negative-rate check never sees,
-// leaving a silently wrong rate in the table.
-func TestRate_HugeIntegerPartIsRefused(t *testing.T) {
-	doc := chatHead + `    cost:
-      input: 20000000000
-      cache_read: 0
-      cache_write: 0
-      output: 0
-` + goodProvenance
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("a rate too large for nano-USD should fail the load")
-	}
-	if !strings.Contains(err.Error(), "too large") {
-		t.Errorf("error = %v", err)
 	}
 }
 

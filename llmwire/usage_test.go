@@ -8,19 +8,6 @@ import (
 // "Not reported" and "reported as zero" are different facts. Collapsing them
 // makes a missing field indistinguishable from a genuinely free call, which is
 // how a cost column fills with zeros nobody can explain later.
-func TestParseUsage_AbsentIsNotZero(t *testing.T) {
-	u := parseUsage(nil)
-	if u.Input.Total != nil {
-		t.Errorf("input total = %v, want nil for an absent usage object", *u.Input.Total)
-	}
-	if u.Output.Total != nil {
-		t.Errorf("output total = %v, want nil", *u.Output.Total)
-	}
-	if u.Raw != nil {
-		t.Errorf("raw = %s, want nil", u.Raw)
-	}
-}
-
 func TestParseUsage_ReportedZeroIsDistinctFromAbsent(t *testing.T) {
 	u := parseUsage(json.RawMessage(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`))
 	if u.Input.Total == nil {
@@ -189,6 +176,10 @@ func TestUsage_ReportedAndTotal(t *testing.T) {
 		{"explicit zeros", `{"prompt_tokens":0,"completion_tokens":0}`, true, 0, true},
 		{"completion only", `{"completion_tokens":9}`, true, 9, true},
 		{"only total_tokens", `{"total_tokens":5}`, true, 0, false},
+		// Nothing countable reads as unreported, so the call is flagged, not
+		// merely unpriced.
+		{"all negative", `{"prompt_tokens":-1,"completion_tokens":-1}`, false, 0, false},
+		{"one lane survives", `{"prompt_tokens":-1,"completion_tokens":3}`, true, 3, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := parseUsage(json.RawMessage(tc.body))

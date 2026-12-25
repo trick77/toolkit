@@ -275,72 +275,26 @@ func TestChat_GatewayMarginOnAnUnpricedCallIsSilent(t *testing.T) {
 	}
 }
 
-// A stream's headers precede its body, so a split there prices nothing:
-// dropped, never a confident zero.
-func TestStream_GatewayCostSplitIsDropped(t *testing.T) {
-	srv := sseServer(t, hiStream, reply{header: map[string]string{
-		"x-litellm-call-id":                  "call-stream",
-		"x-litellm-response-cost-input":      "0",
-		"x-litellm-response-cost-cache-read": "0",
+// A lane that cannot be read is dropped with a warning; the total stays. The
+// other header values are TestChat_KeySpendVariants: one parser reads both.
+func TestChat_BadGatewayCostLaneWarns(t *testing.T) {
+	srv := jsonServer(t, http.StatusOK, gatewayChatBody, reply{header: map[string]string{
+		"x-litellm-response-cost":            "0.001",
+		"x-litellm-response-cost-cache-read": "NaN",
 	}})
-	st, _, err := gatewayClient(t, srv.URL, nil).ChatStream(context.Background(),
+	resp, warnings, err := gatewayClient(t, srv.URL, nil).Chat(context.Background(),
 		ChatRequest{Model: "gpt-5.4-mini", Messages: []Message{User("hi")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := st.Collect(nil)
-	if err != nil {
-		t.Fatal(err)
+	if got := resp.Gateway.Cost.CacheReadNanoUSD; got != nil {
+		t.Errorf("cache read = %d, want nil", *got)
 	}
-	if res.Gateway.CallID != "call-stream" || res.Gateway.Cost.Reported() {
-		t.Errorf("gateway = %+v, want the call id and no cost split", res.Gateway)
+	if len(warnings) != 1 || warnings[0].Feature != "gateway_cost" {
+		t.Errorf("warnings = %v, want one on gateway_cost", warnings)
 	}
-}
-
-func TestChat_GatewayCostLaneVariants(t *testing.T) {
-	cases := []struct {
-		name, value string
-		want        *int64
-		warn        bool
-	}{
-		{"absent", "", nil, false},
-		{"none literal", "None", nil, false},
-		{"response cache hit", "0.0", ptr(int64(0)), false},
-		{"nan", "NaN", nil, true},
-		{"negative", "-0.1", nil, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			header := map[string]string{"x-litellm-response-cost": "0.001"}
-			if tc.value != "" {
-				header["x-litellm-response-cost-cache-read"] = tc.value
-			}
-			srv := jsonServer(t, http.StatusOK, gatewayChatBody, reply{header: header})
-			resp, warnings, err := gatewayClient(t, srv.URL, nil).Chat(context.Background(),
-				ChatRequest{Model: "gpt-5.4-mini", Messages: []Message{User("hi")}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := resp.Gateway.Cost.CacheReadNanoUSD
-			switch {
-			case tc.want == nil && got != nil:
-				t.Errorf("cache read = %d, want nil", *got)
-			case tc.want != nil && (got == nil || *got != *tc.want):
-				t.Errorf("cache read = %v, want %d", got, *tc.want)
-			}
-			var seen bool
-			for _, w := range warnings {
-				if w.Feature == "gateway_cost" {
-					seen = true
-				}
-			}
-			if seen != tc.warn {
-				t.Errorf("gateway_cost warning = %v, want %v (warnings %v)", seen, tc.warn, warnings)
-			}
-			if resp.Usage.Cost.Provenance != Reported {
-				t.Errorf("a bad lane must not touch the total: %v", resp.Usage.Cost.Provenance)
-			}
-		})
+	if resp.Usage.Cost.Provenance != Reported {
+		t.Errorf("a bad lane must not touch the total: %v", resp.Usage.Cost.Provenance)
 	}
 }
 
@@ -367,8 +321,10 @@ func TestChat_NoneCostLiteralIsUnpricedNotCorrupt(t *testing.T) {
 
 func TestStream_GatewayHeadersRideOnTheResult(t *testing.T) {
 	srv := sseServer(t, hiStream, reply{header: map[string]string{
-		"x-litellm-call-id":    "call-stream",
-		"x-litellm-model-name": "azure/gpt-5.4-mini",
+		"x-litellm-call-id":                  "call-stream",
+		"x-litellm-model-name":               "azure/gpt-5.4-mini",
+		"x-litellm-response-cost-input":      "0",
+		"x-litellm-response-cost-cache-read": "0",
 	}})
 	st, _, err := gatewayClient(t, srv.URL, nil).ChatStream(context.Background(),
 		ChatRequest{Model: "gpt-5.4-mini", Messages: []Message{User("hi")}})
@@ -384,5 +340,10 @@ func TestStream_GatewayHeadersRideOnTheResult(t *testing.T) {
 	}
 	if res.Usage.Cost.Provenance != Unpriced {
 		t.Errorf("a stream is never priced from headers, got %v", res.Usage.Cost.Provenance)
+	}
+	// A stream's headers precede its body, so a split there prices nothing:
+	// dropped, never a confident zero.
+	if res.Gateway.Cost.Reported() {
+		t.Errorf("cost split = %+v, want none on a stream", res.Gateway.Cost)
 	}
 }

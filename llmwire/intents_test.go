@@ -2,7 +2,6 @@ package llmwire
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -17,7 +16,6 @@ import (
 // pins rather than borrowing a shipped model that may move.
 const intentsDoc = `profiles:
   - id: offable
-    display_name: Offable
     wire_model_id: offable
     max_tokens_param: max_tokens
     reasoning:
@@ -30,7 +28,6 @@ const intentsDoc = `profiles:
       overhead: {low: 100, medium: 300}
     limits: {context: 100000, max_output: 4000}
   - id: always
-    display_name: Always
     wire_model_id: always
     max_tokens_param: max_tokens
     reasoning:
@@ -40,7 +37,6 @@ const intentsDoc = `profiles:
       effort_values: [low, high, max]
       default_effort: max
   - id: toggle
-    display_name: Toggle
     wire_model_id: toggle
     max_tokens_param: max_completion_tokens
     reasoning:
@@ -49,7 +45,6 @@ const intentsDoc = `profiles:
       can_be_disabled: true
       control: toggle_object
   - id: budget
-    display_name: Budget
     wire_model_id: budget
     max_tokens_param: max_tokens
     reasoning:
@@ -58,8 +53,17 @@ const intentsDoc = `profiles:
       control: budget_tokens
       budget_param: thinking_budget
       min_budget: 256
+  - id: deep
+    wire_model_id: deep
+    max_tokens_param: max_tokens
+    reasoning:
+      supported: true
+      enabled_by_default: true
+      control: effort
+      effort_values: [low, medium, high]
+      balanced: medium
+      deep: high
   - id: plain
-    display_name: Plain
     wire_model_id: plain
     max_tokens_param: max_tokens
 `
@@ -69,83 +73,51 @@ func intentsClient(t *testing.T) *Client {
 	return testClient(t, registryFrom(t, intentsDoc))
 }
 
-func TestReasoningMinimal_ResolvesPerProfile(t *testing.T) {
+func TestReasoningIntents_ResolvePerProfile(t *testing.T) {
 	c := intentsClient(t)
+	minimal, balanced, deep := ReasoningMinimal(), ReasoningBalanced(), ReasoningDeep()
 	for _, tc := range []struct {
-		model string
-		want  ReasoningRequest
-		label string
+		model  string
+		intent ReasoningRequest
+		want   ReasoningRequest
+		label  string
 	}{
 		// Switchable: off is the shallowest there is.
-		{"offable", ReasoningOff(), "off"},
-		{"toggle", ReasoningOff(), "off"},
+		{"offable", minimal, ReasoningOff(), "off"},
+		{"toggle", minimal, ReasoningOff(), "off"},
 		// Cannot be switched off: the lowest level, which is why effort_values
 		// must be listed shallowest first.
-		{"always", ReasoningEffort("low"), "low"},
+		{"always", minimal, ReasoningEffort("low"), "low"},
 		// Budget control: the profile's own floor, never a guessed number.
-		{"budget", ReasoningBudget(256), "budget:256"},
+		{"budget", minimal, ReasoningBudget(256), "budget:256"},
 		// No reasoning at all: already minimal, nothing to send, nothing to warn.
-		{"plain", nil, ""},
-	} {
-		pl, warnings, err := c.plan(ChatRequest{Model: tc.model, Messages: []Message{User("hi")}, Reasoning: ReasoningMinimal()}, false)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.model, err)
-		}
-		if len(warnings) != 0 {
-			t.Errorf("%s: warnings %v", tc.model, warnings)
-		}
-		if pl.req.Reasoning != tc.want {
-			t.Errorf("%s: resolved to %#v, want %#v", tc.model, pl.req.Reasoning, tc.want)
-		}
-		if got := reasoningLabel(pl.req.Reasoning); got != tc.label {
-			t.Errorf("%s: label %q, want %q", tc.model, got, tc.label)
-		}
-	}
-}
+		{"plain", minimal, nil, ""},
 
-func TestReasoningBalanced_ResolvesPerProfile(t *testing.T) {
-	c := intentsClient(t)
-	for _, tc := range []struct {
-		model string
-		want  ReasoningRequest
-	}{
-		{"offable", ReasoningEffort("medium")},
+		{"offable", balanced, ReasoningEffort("medium"), "medium"},
 		// No balanced level declared: the model's own default, so nothing goes
 		// on the wire.
-		{"always", nil},
-		{"toggle", nil},
-		{"plain", nil},
+		{"always", balanced, nil, ""},
+		{"toggle", balanced, nil, ""},
+		{"plain", balanced, nil, ""},
+
+		{"deep", deep, ReasoningEffort("high"), "high"},
+		// No deep level declared: balanced, and nothing where that is missing too.
+		{"offable", deep, ReasoningEffort("medium"), "medium"},
+		{"always", deep, nil, ""},
+		{"plain", deep, nil, ""},
 	} {
-		pl, warnings, err := c.plan(ChatRequest{Model: tc.model, Messages: []Message{User("hi")}, Reasoning: ReasoningBalanced()}, false)
+		pl, warnings, err := c.plan(ChatRequest{Model: tc.model, Messages: []Message{User("hi")}, Reasoning: tc.intent}, false)
 		if err != nil {
-			t.Fatalf("%s: %v", tc.model, err)
+			t.Fatalf("%s %#v: %v", tc.model, tc.intent, err)
 		}
 		if len(warnings) != 0 {
-			t.Errorf("%s: warnings %v", tc.model, warnings)
+			t.Errorf("%s %#v: warnings %v", tc.model, tc.intent, warnings)
 		}
 		if pl.req.Reasoning != tc.want {
-			t.Errorf("%s: resolved to %#v, want %#v", tc.model, pl.req.Reasoning, tc.want)
+			t.Errorf("%s %#v: resolved to %#v, want %#v", tc.model, tc.intent, pl.req.Reasoning, tc.want)
 		}
-	}
-}
-
-// An intent renders exactly as the concrete request it resolves to.
-func TestReasoningIntents_RenderAsTheirResolution(t *testing.T) {
-	c := intentsClient(t)
-	for _, tc := range []struct {
-		model            string
-		intent, concrete ReasoningRequest
-	}{
-		{"offable", ReasoningMinimal(), ReasoningOff()},
-		{"offable", ReasoningBalanced(), ReasoningEffort("medium")},
-		{"toggle", ReasoningMinimal(), ReasoningOff()},
-		{"always", ReasoningMinimal(), ReasoningEffort("low")},
-		{"budget", ReasoningMinimal(), ReasoningBudget(256)},
-	} {
-		got := renderFor(t, c, ChatRequest{Model: tc.model, Messages: []Message{User("hi")}, Reasoning: tc.intent}, false)
-		want := renderFor(t, c, ChatRequest{Model: tc.model, Messages: []Message{User("hi")}, Reasoning: tc.concrete}, false)
-		if mustJSON(t, got) != mustJSON(t, want) {
-			t.Errorf("%s: intent rendered %v, concrete %v", tc.model, got, want)
+		if got := reasoningLabel(pl.req.Reasoning); got != tc.label {
+			t.Errorf("%s %#v: label %q, want %q", tc.model, tc.intent, got, tc.label)
 		}
 	}
 }
@@ -201,38 +173,6 @@ func TestReasoningIntents_ShippedProfiles(t *testing.T) {
 				t.Errorf("%s %s: resolved to %q, want %q", tc.model, intent, got, want)
 			}
 		}
-	}
-}
-
-// ReasoningDeep takes the profile's deep level, falls back to balanced where
-// none is declared, and sends nothing where neither is.
-func TestReasoningDeep_Resolution(t *testing.T) {
-	reg := registryFrom(t, chatHead+
-		"    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, medium, high], balanced: medium, deep: high}\n")
-	c := testClient(t, reg)
-	pl := mustPlan(t, c, ChatRequest{Model: "m", Messages: []Message{User("hi")}, Reasoning: ReasoningDeep()}, false)
-	if got := reasoningLabel(pl.req.Reasoning); got != "high" {
-		t.Errorf("deep declared: resolved to %q, want high", got)
-	}
-
-	c = testClient(t, registryFrom(t, chatHead+
-		"    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, medium, high], balanced: medium}\n"))
-	pl = mustPlan(t, c, ChatRequest{Model: "m", Messages: []Message{User("hi")}, Reasoning: ReasoningDeep()}, false)
-	if got := reasoningLabel(pl.req.Reasoning); got != "medium" {
-		t.Errorf("no deep: resolved to %q, want balanced medium", got)
-	}
-
-	c = testClient(t, registryFrom(t, chatHead+
-		"    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high]}\n"))
-	pl = mustPlan(t, c, ChatRequest{Model: "m", Messages: []Message{User("hi")}, Reasoning: ReasoningDeep()}, false)
-	if pl.req.Reasoning != nil {
-		t.Errorf("neither declared: resolved to %v, want nothing sent", pl.req.Reasoning)
-	}
-
-	c = testClient(t, registryFrom(t, chatHead+"    reasoning: {supported: false}\n"))
-	pl = mustPlan(t, c, ChatRequest{Model: "m", Messages: []Message{User("hi")}, Reasoning: ReasoningDeep()}, false)
-	if pl.req.Reasoning != nil {
-		t.Errorf("no reasoning: resolved to %v, want nothing sent", pl.req.Reasoning)
 	}
 }
 
@@ -392,7 +332,6 @@ func TestMaxAnswerTokens_AddsTheResolvedOverhead(t *testing.T) {
 func TestMaxAnswerTokens_DefaultEffortKeysTheNoKnobCase(t *testing.T) {
 	reg := registryFrom(t, `profiles:
   - id: d
-    display_name: D
     wire_model_id: d
     max_tokens_param: max_tokens
     reasoning:
@@ -457,7 +396,6 @@ func TestMaxAnswerTokens_StructuralRejections(t *testing.T) {
 func TestMaxAnswerTokens_ClampNeverCutsIntoABudget(t *testing.T) {
 	c := testClient(t, registryFrom(t, `profiles:
   - id: b
-    display_name: B
     wire_model_id: b
     max_tokens_param: max_tokens
     reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: budget_tokens, budget_param: thinking_budget}
@@ -500,7 +438,6 @@ func TestMaxAnswerTokens_ClampNeverCutsIntoABudget(t *testing.T) {
 func TestMaxAnswerTokens_BudgetDropPrecedesTheThinkingChecks(t *testing.T) {
 	c := testClient(t, registryFrom(t, `profiles:
   - id: b
-    display_name: B
     wire_model_id: b
     max_tokens_param: max_tokens
     reasoning: {supported: true, enabled_by_default: false, can_be_disabled: true, control: budget_tokens, budget_param: thinking_budget}
@@ -568,44 +505,29 @@ func TestMaxAnswerTokens_DoesNotTouchTheCallersRequest(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, v any) string {
-	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
 // --- load rules for the new profile fields ----------------------------------
 
 func TestNewRegistry_IntentFieldRules(t *testing.T) {
-	head := `profiles:
-  - id: m
-    display_name: M
-    wire_model_id: m
-    max_tokens_param: max_tokens
-`
 	for _, tc := range []struct{ name, doc, want string }{
-		{"levels out of depth order", head + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [high, low]}
+		{"levels out of depth order", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [high, low]}
 `, "shallowest first"},
-		{"a level the depth ladder does not know", head + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, turbo]}
+		{"a level the depth ladder does not know", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, turbo]}
 `, "turbo"},
-		{"balanced outside the set", head + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high], balanced: medium}
+		{"balanced outside the set", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high], balanced: medium}
 `, "balanced"},
-		{"overhead none is read as off", head + `    reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: effort, effort_values: [none, low], overhead: {none: 300}}
+		{"overhead none is read as off", chatHead + `    reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: effort, effort_values: [none, low], overhead: {none: 300}}
 `, `"off"`},
-		{"balanced none is off, not balanced", head + `    reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: effort, effort_values: [none, low], balanced: none}
+		{"balanced none is off, not balanced", chatHead + `    reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: effort, effort_values: [none, low], balanced: none}
 `, "balanced"},
-		{"overhead for a level the model does not take", head + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high], overhead: {medium: 10}}
+		{"overhead for a level the model does not take", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high], overhead: {medium: 10}}
 `, "overhead"},
-		{"negative overhead", head + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high], overhead: {low: -1}}
+		{"negative overhead", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low, high], overhead: {low: -1}}
 `, "overhead"},
-		{"overhead on a model that does not reason", head + `    reasoning: {overhead: {off: 0}}
+		{"overhead on a model that does not reason", chatHead + `    reasoning: {overhead: {off: 0}}
 `, "unsupported"},
-		{"negative min_budget", head + `    reasoning: {supported: true, enabled_by_default: true, control: budget_tokens, budget_param: b, min_budget: -1}
+		{"negative min_budget", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: budget_tokens, budget_param: b, min_budget: -1}
 `, "min_budget"},
-		{"min_budget on another control", head + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low], min_budget: 5}
+		{"min_budget on another control", chatHead + `    reasoning: {supported: true, enabled_by_default: true, control: effort, effort_values: [low], min_budget: 5}
 `, "min_budget"},
 		{"embeddings declaring tool-arg buffering", `profiles:
   - id: e
@@ -614,7 +536,7 @@ func TestNewRegistry_IntentFieldRules(t *testing.T) {
     embedding: {default_dimensions: 8}
     streaming: {buffers_tool_args: true}
 `, "streaming"},
-		{"tool-arg buffering on a model that does not stream", head + `    streaming: {buffers_tool_args: true}
+		{"tool-arg buffering on a model that does not stream", chatHead + `    streaming: {buffers_tool_args: true}
 `, "buffers_tool_args"},
 	} {
 		_, err := NewRegistry([]byte(tc.doc))

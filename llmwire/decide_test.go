@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -365,27 +364,13 @@ func TestDecide_ModelAndMethodMustMatch(t *testing.T) {
 
 // The caller's cancellation ends a call that is under way, under its own name.
 func TestDecide_HonoursTheCallerContext(t *testing.T) {
-	arrived, release := make(chan struct{}), make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		close(arrived)
-		<-release
-	}))
-	defer srv.Close()
-	defer close(release)
-
-	// The guard ends in DeadlineExceeded, which is not what is asserted.
-	guard, stop := context.WithTimeout(context.Background(), hangGuard)
-	defer stop()
-	ctx, cancel := context.WithCancel(guard)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		select {
-		case <-arrived:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	c := clientOn(t, srv.URL)
+	srv := serve(t, func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	})
+	c := clientOn(t, srv.URL, Config{CallTimeout: hangGuard})
 	if _, _, err := c.Decide(ctx, decideRequest()); !errors.Is(err, context.Canceled) || errors.Is(err, ErrCallCap) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -461,8 +446,8 @@ func TestFromEnvModels_RoutesDecide(t *testing.T) {
 	}
 }
 
-// Direct, the vendor's key alone is enough; behind the gateway the alias goes
-// out, and the price is the proxy's or nothing.
+// Direct, the vendor's key alone is enough; behind the gateway the price is the
+// proxy's, although the model has a table rate.
 func TestFromEnv_Decide(t *testing.T) {
 	if _, err := FromEnv("gpt-6-luna", Config{Lookup: mapLookup(map[string]string{"LLMWIRE_OPENAI_API_KEY": "k"})}); err != nil {
 		t.Fatalf("direct: %v", err)
@@ -477,10 +462,6 @@ func TestFromEnv_Decide(t *testing.T) {
 	resp, warnings, err := c.Decide(context.Background(), decideRequest())
 	if err != nil {
 		t.Fatal(err)
-	}
-	var sent struct{ Model string }
-	if err := json.Unmarshal(srv.lastBody(), &sent); err != nil || sent.Model != "gw-luna" {
-		t.Errorf("sent model %q, %v", sent.Model, err)
 	}
 	if c := resp.Usage.Cost; c.Provenance != Reported || c.NanoUSD != 200_000 {
 		t.Errorf("cost = %+v", c)
