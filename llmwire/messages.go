@@ -789,6 +789,10 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			case "input_json_delta":
 				if ev.Delta.PartialJSON != "" {
 					sb.args.WriteString(ev.Delta.PartialJSON)
+				}
+				// A server tool's input streams the same way and is no call
+				// of the caller's.
+				if ev.Delta.PartialJSON != "" && sb.blk.Type == "tool_use" {
 					emit(streamEvent{kind: evToolCall, toolCall: argsDelta(sb.ord, ev.Delta.PartialJSON)})
 				}
 			}

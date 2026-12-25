@@ -58,7 +58,7 @@ type Cost struct {
 	Provenance CostProvenance `json:"provenance"`
 	// AppliedAt is the clock value captured at REQUEST START. Which instant bills
 	// is unspecified by both vendors, so this records the one that was used.
-	AppliedAt time.Time `json:"applied_at,omitempty"`
+	AppliedAt time.Time `json:"applied_at,omitzero"`
 	// Window and Tier name the multipliers that applied, empty when none did.
 	// Always empty under Reported: a gateway's figure is already final.
 	Window string `json:"window,omitempty"`

@@ -334,7 +334,7 @@ profiles:
       # NOT measured: reasoning arrived on every probe, but stream.go reads both
       # `reasoning_content` and `reasoning` and content wins, so which key the
       # delta carried cannot be read back out of a StreamResult. The family's
-      # spelling, recorded; nothing in the library reads this field.
+      # spelling, recorded; plan only reads whether the field is set.
       stream_field: reasoning_content
 
     # NOT measured on this generation. supported stays true because these are
@@ -958,14 +958,20 @@ profiles:
     # Model page, standard tier, under 272K input tokens. cache_write equals
     # input: the pricing page, re-read 2026-11-20, shows "-" in both write
     # columns (mini's comment). Behind a gateway this block is dropped
-    # (Profile.resolve).
+    # (Profile.resolve). The tier: the page says "2x input and 1.5x output"
+    # and nothing of the cached rate; doubled here, as gpt-6.2-sol's page does.
     cost:
       input: 2.50
       cache_read: 0.25
       cache_write: 2.50
       output: 15.00
+      tiers:
+        - name: long-context
+          min_input_tokens: 272001
+          multiplier_permille: 2000
+          output_multiplier_permille: 1500
       source_url: https://developers.openai.com/api/docs/models/gpt-5.4
-      verified_on: 2026-09-15
+      verified_on: 2026-12-25
 
     notes: >-
       Every bit source-derived, as gpt-5.4-mini. The one fact the page states
@@ -1041,14 +1047,19 @@ profiles:
     # Model page, standard tier, under 272K input tokens. cache_write equals
     # input: "-" in both write columns of the pricing page, re-read
     # 2026-11-20 (gpt-5.4-mini's comment). Behind a gateway this block is
-    # dropped.
+    # dropped. The tier as gpt-5.4's.
     cost:
       input: 5.00
       cache_read: 0.50
       cache_write: 5.00
       output: 30.00
+      tiers:
+        - name: long-context
+          min_input_tokens: 272001
+          multiplier_permille: 2000
+          output_multiplier_permille: 1500
       source_url: https://developers.openai.com/api/docs/models/gpt-5.5
-      verified_on: 2026-09-15
+      verified_on: 2026-12-25
 
     notes: >-
       Every bit source-derived. Thinks at medium unless told otherwise, so a

@@ -45,6 +45,8 @@ type callSummary struct {
 
 // finish logs the call and folds it into the stats.
 func (c *Client) finish(s callSummary) {
+	// By profile id: a line and the version it stands for are one model.
+	s.model = c.registry.canonical(s.model)
 	c.stats.record(s)
 	c.logCall(s)
 }

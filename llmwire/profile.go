@@ -474,11 +474,15 @@ func (p Profile) resolve(base Profile) Profile {
 	}
 	if p.Gateway != "" {
 		out.Gateway = p.Gateway
+		// A role "system" message inside messages[] is the endpoint's own
+		// shape; whether the proxy passes it is untested, so a route hoists
+		// every system turn, the shape it has always sent.
+		out.MidConversationSystem = false
 	}
 	if p.WireModelID != "" {
 		out.WireModelID = p.WireModelID
 	}
-	if p.Provider != "" {
+	if p.Provider != "" && p.Provider != base.Provider {
 		out.Provider = p.Provider
 		// The flag belongs to the host, not the model: a new provider is a
 		// new host, and whether it authenticates is the derived profile's to
@@ -637,7 +641,7 @@ func (p Profile) validateEmbeddings(bad func(string, ...any) error) error {
 	if err := p.refuseChatCapabilities(bad, "an embeddings"); err != nil {
 		return err
 	}
-	if p.WireAPI != "" && p.WireAPI != WireChatCompletions {
+	if p.WireAPI != "" {
 		return bad("an embeddings profile must not declare wire_api; it names a chat protocol")
 	}
 	// Required, not optional. A caller sizes a vector column and an index to

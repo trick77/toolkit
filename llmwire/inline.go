@@ -123,26 +123,17 @@ func cutAtFirstInlineMarker(s string) string {
 // (nil, content) unchanged.
 func parseInlineToolCalls(content string) ([]ToolCall, string) {
 	var calls []ToolCall
-	cleaned := content
 
 	// Syntax 1: <tool_call><function=NAME><parameter=k>v</parameter>…</tool_call>.
-	if blocks := inlineToolCallBlock.FindAllStringSubmatchIndex(content, -1); len(blocks) > 0 {
-		for _, block := range blocks {
-			inner := content[block[2]:block[3]]
-			m := inlineFunctionName.FindStringSubmatch(inner)
-			if m == nil {
-				continue
-			}
-			name := strings.TrimSpace(m[1])
-			if name == "" {
-				continue
-			}
-			calls = append(calls, ToolCall{Type: "function", Name: name, Arguments: inlineArguments(inner)})
+	// A block without a name stays in place, for the count of lost blocks.
+	cleaned := inlineToolCallBlock.ReplaceAllStringFunc(content, func(block string) string {
+		m := inlineFunctionName.FindStringSubmatch(block)
+		if m == nil || strings.TrimSpace(m[1]) == "" {
+			return block
 		}
-		if len(calls) > 0 {
-			cleaned = inlineToolCallBlock.ReplaceAllString(cleaned, "")
-		}
-	}
+		calls = append(calls, ToolCall{Type: "function", Name: strings.TrimSpace(m[1]), Arguments: inlineArguments(block)})
+		return ""
+	})
 
 	// Syntax 2: <tool_invocation name="NAME" arguments={…json…} />.
 	if invCalls, invCleaned := parseInvocationTags(cleaned); len(invCalls) > 0 {
@@ -356,7 +347,7 @@ type inlineRecovery struct {
 	content, reasoning string
 	// channel names where the calls were found: "content" or "reasoning".
 	channel string
-	// blocks is how many markers the recovered channel carried; fewer calls
+	// blocks is how many blocks the recovered channel started; fewer calls
 	// than blocks means some were truncated or malformed.
 	blocks int
 	// cut is set when text was withheld from a channel without a call coming
@@ -373,18 +364,19 @@ type inlineRecovery struct {
 func recoverInline(content, reasoning string, native int) inlineRecovery {
 	r := inlineRecovery{}
 	if native == 0 {
+		var rest string
 		r.channel = "content"
-		r.calls, _ = parseInlineToolCalls(content)
+		r.calls, rest = parseInlineToolCalls(content)
 		if len(r.calls) == 0 {
 			r.channel = "reasoning"
-			r.calls, _ = parseInlineToolCalls(reasoning)
+			r.calls, rest = parseInlineToolCalls(reasoning)
 		}
 		if len(r.calls) == 0 {
 			r.channel = ""
-		} else if r.channel == "content" {
-			r.blocks = inlineMarkerCount(content)
 		} else {
-			r.blocks = inlineMarkerCount(reasoning)
+			// Counted in what parsing left: a marker inside a call's argument
+			// is text.
+			r.blocks = len(r.calls) + inlineMarkerCount(rest)
 		}
 	}
 	r.content = cutAtFirstInlineMarker(content)

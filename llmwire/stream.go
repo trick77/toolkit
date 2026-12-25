@@ -180,21 +180,19 @@ type StreamResult struct {
 	Done bool
 	// MaxCommentGap is the longest interval between two `data:` frames,
 	// measured from the moment the body opened, whatever the endpoint sent in
-	// between: comment lines, blank keepalives, or nothing. Recorded because
-	// the idle guard deliberately does NOT re-arm on non-data lines, so this
-	// is the margin between that policy and a false abort — the number the
-	// transport probe exists to measure. The silence after the last frame is
-	// not in it. It differs from MaxDataGap only in excluding the wait for the
-	// first frame.
+	// between: comment lines, blank keepalives, or nothing. It is what the
+	// idle guard raced against (the guard does NOT re-arm on non-data lines),
+	// so comparing it to IdleTimeout says how close a healthy stream came to a
+	// false abort. The silence after the last frame is not in it.
 	MaxCommentGap time.Duration
 	// Timing is set on the error path too: a stream cut mid-answer still has
 	// a measured Total, and that figure beside the named bound in the error is
 	// what settles whether the bound or the endpoint was wrong.
 	Timing Timing
-	// MaxDataGap is the longest silence between two `data:` frames, the wait
-	// for the first one included. It is exactly what the idle guard raced
-	// against, so comparing it to IdleTimeout says how close a healthy stream
-	// came to a false abort.
+	// MaxDataGap is the longest silence a caller waited through: between two
+	// `data:` frames, or from the request to the first one. The wait for the
+	// headers is in it, which the idle guard is not armed for: compare
+	// MaxCommentGap to IdleTimeout, not this.
 	MaxDataGap time.Duration
 	// Gateway is what the proxy said in its headers. A stream carries no cost
 	// there, but the call id and the deployment still arrive.
@@ -286,12 +284,11 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	if recovery {
 		contentGate, reasoningGate = &inlineGate{}, &inlineGate{}
 	}
-	// earlyName records which channel the first inline call's name went out
-	// from, under inlineToolCallID(0). When the call is then recovered from that
-	// same channel its final fragment carries the arguments only; a consumer
-	// that assigns the name on first sight is not told twice. Recovered from
-	// the other channel, the final fragment names the call again, because the
-	// early name may have been a different block's.
+	// earlyName is the name that went out ahead of the first inline call, under
+	// inlineToolCallID(0). The call's final fragment then carries the arguments
+	// only, so a consumer that assigns the name on first sight is not told
+	// twice, unless the early name was a different block's: the first tag may
+	// not parse, or a call of the other syntax or channel comes first.
 	earlyName := ""
 	gated := func(g *inlineGate, kind eventKind, text string, buf *strings.Builder) {
 		buf.WriteString(text)
@@ -308,16 +305,13 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		// Markup seen: the argument is being serialized, and on the model
 		// that emits it that means the silence the wider bound is for.
 		toolUnderway()
-		if earlyName != "" {
+		// Beside a native call the markup is never recovered (recoverInline),
+		// and Index 0 is that call's.
+		if earlyName != "" || len(tools) > 0 {
 			return
 		}
 		if name := firstInlineToolName(buf.String()); name != "" {
-			switch kind {
-			case evContent:
-				earlyName = "content"
-			case evReasoning:
-				earlyName = "reasoning"
-			}
+			earlyName = name
 			var tc toolCallDelta
 			tc.ID, tc.Type, tc.Function.Name = inlineToolCallID(0), "function", name
 			emit(streamEvent{kind: evToolCall, toolCall: tc})
@@ -463,10 +457,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		// A recovered call is already text; encoded as the JSON string the
 		// wire would have carried so the delta reads like a native one.
 		tc.Function.Arguments, _ = json.Marshal(call.Arguments)
-		// The first call's name already went out under this id from the channel
-		// it was recovered from; a consumer that assigns names on first sight
-		// has it. From the other channel it is named again (see earlyName).
-		if i != 0 || earlyName != rec.channel {
+		if i != 0 || earlyName != call.Name {
 			tc.Function.Name = call.Name
 		}
 		emit(streamEvent{kind: evToolCall, toolCall: tc})
@@ -556,9 +547,8 @@ func endedWithout(res *StreamResult, what string) error {
 // stream readers so the three protocols report Timing and gaps alike.
 //
 // Two clocks for the same silences: lastData starts with the body, so
-// MaxCommentGap measures the stream itself; lastFrame starts with the request,
-// so MaxDataGap includes the wait for the first frame, which is a gap the
-// guard had to tolerate too.
+// MaxCommentGap is what the idle guard tolerated; lastFrame starts with the
+// request, so MaxDataGap is what the caller waited.
 type frameMeter struct {
 	now                        func() time.Time
 	start, lastData, lastFrame time.Time

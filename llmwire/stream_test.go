@@ -452,22 +452,22 @@ func TestStallGuard_StaleFiringReArmsInsteadOfCancelling(t *testing.T) {
 // The converse: once the deadline really has passed, fire() cancels and records
 // the reason that was pending at that moment.
 func TestStallGuard_FiringAfterTheDeadlineCancelsOnce(t *testing.T) {
-	// Atomic because the timer's own goroutine may reach the callback first;
-	// the assertion is that it happens exactly once however the firings race.
-	var cancels atomic.Int64
-	g := newStallGuard(func() { cancels.Add(1) }, time.Nanosecond, stallIdle)
-	defer g.stop()
-	time.Sleep(5 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		var cancels atomic.Int64
+		g := newStallGuard(func() { cancels.Add(1) }, time.Second, stallIdle)
+		defer g.stop()
+		time.Sleep(time.Second)
+		synctest.Wait() // the timer's own firing
 
-	g.fire()
-	g.fire() // a second firing must be a no-op
+		g.fire() // a second firing must be a no-op
 
-	if got := cancels.Load(); got != 1 {
-		t.Errorf("cancel called %d times, want exactly 1", got)
-	}
-	if got, _ := g.firedReason(); got != stallIdle {
-		t.Errorf("reason = %q, want %q", got, stallIdle)
-	}
+		if got := cancels.Load(); got != 1 {
+			t.Errorf("cancel called %d times, want exactly 1", got)
+		}
+		if got, _ := g.firedReason(); got != stallIdle {
+			t.Errorf("reason = %q, want %q", got, stallIdle)
+		}
+	})
 }
 
 // A line past the scanner cap is a stream cut short, and cut-short streams

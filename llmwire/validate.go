@@ -906,6 +906,8 @@ func (v *validation) checkProtocol(req ChatRequest) {
 	responses, messages := wire == WireResponses, wire == WireMessages
 	dropped, droppedThinking := false, false
 	for i, m := range req.Messages {
+		// What goes out: BestEffort may have dropped it already.
+		image := v.out.Messages[i].HasImage()
 		if (responses || messages) && m.ReasoningContent != "" {
 			// Another vendor's plain-text reasoning has no input spelling
 			// here; only the protocol's own reasoning replays.
@@ -913,14 +915,14 @@ func (v *validation) checkProtocol(req ChatRequest) {
 			droppedThinking = true
 		}
 		if (responses && (m.Role == RoleAssistant || m.Role == RoleTool) ||
-			messages && m.Role == RoleAssistant) && m.HasImage() {
+			messages && m.Role == RoleAssistant) && image {
 			// Structural on this protocol: an assistant turn takes text
 			// only, and a Responses tool result one output string.
 			v.reject("messages", fmt.Sprintf("message %d has role %q and carries an image, "+
 				"which the %s protocol cannot send there", i, m.Role, wire))
 			return
 		}
-		if messages && m.Role == RoleSystem && m.HasImage() {
+		if messages && m.Role == RoleSystem && image {
 			// A system turn goes out as a string, hoisted or in place.
 			v.reject("messages", fmt.Sprintf("message %d is a system turn carrying an image, "+
 				"which the %s protocol cannot send there", i, wire))
