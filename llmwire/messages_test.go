@@ -417,8 +417,11 @@ func TestParseMessages_Shapes(t *testing.T) {
 		"stop sequence":        {`{"content":[{"type":"text","text":"a"}],"stop_reason":"stop_sequence"}`, "stop", nil},
 		"open set":             {`{"content":[{"type":"text","text":"a"}],"stop_reason":"pause_turn"}`, "pause_turn", nil},
 		"empty success":        {`{"content":[{"type":"thinking","thinking":"x"}],"stop_reason":"end_turn"}`, "", ErrResponseShape},
-		"not json":             {`<html>`, "", ErrMalformedResponse},
-		"error under 200":      {`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, "", ErrUpstream},
+		// The reply reads like an answer and carries a call: neither may be used.
+		"schema broken": {`{"content":[{"type":"text","text":"{\"a\":"},{"type":"tool_use","id":"t","name":"f","input":{}}],` +
+			`"stop_reason":"schema_enforcement_failed"}`, "", ErrSchemaEnforcement},
+		"not json":        {`<html>`, "", ErrMalformedResponse},
+		"error under 200": {`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, "", ErrUpstream},
 	} {
 		resp, err := parseMessagesResponseWith(Redact, json.RawMessage(tc.body))
 		switch {
@@ -557,6 +560,9 @@ func TestChatStreamMessages_Failures(t *testing.T) {
 			func(err error) bool { var apiErr *APIError; return errors.As(err, &apiErr) && apiErr.Code == "500" }},
 		"empty success": {[]string{opusStream[0], `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
 			`data: {"type":"message_stop"}`}, func(err error) bool { return errors.Is(err, ErrResponseShape) }},
+		"schema broken": {append(append([]string(nil), start...),
+			`data: {"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}}`,
+			`data: {"type":"message_stop"}`), func(err error) bool { return errors.Is(err, ErrSchemaEnforcement) }},
 	} {
 		srv := sseServer(t, tc.lines)
 		c := streamClient(t, srv.URL, 5*time.Second)

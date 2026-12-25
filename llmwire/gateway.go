@@ -91,8 +91,15 @@ func (r *Registry) viaGateway(routes map[string]string) (*Registry, error) {
 		return nil, fmt.Errorf("llmwire: this registry has no %q provider, so %s cannot route through it",
 			gatewayProvider, GatewayModelsEnv)
 	}
-	out := &Registry{byID: maps.Clone(r.byID), providers: r.providers}
+	out := &Registry{byID: maps.Clone(r.byID), providers: r.providers, latest: r.latest}
 	for _, id := range sortedKeys(routes) {
+		// A deployment is one version. A line would rebind it to the next
+		// version's profile with a release of this library, while the proxy
+		// still served the old one.
+		if to, line := r.latest[id]; line {
+			return nil, fmt.Errorf("llmwire: %s names %q, a line without its version; a deployment is one version, list %q",
+				GatewayModelsEnv, id, to)
+		}
 		base, ok := r.byID[id]
 		if !ok {
 			return nil, fmt.Errorf("llmwire: %s: %w", GatewayModelsEnv, &UnknownModelError{ID: id, Known: sortedKeys(r.byID)})

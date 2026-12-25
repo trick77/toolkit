@@ -33,6 +33,9 @@ var embeddedProfiles []byte
 type Registry struct {
 	byID      map[string]*Profile
 	providers map[string]Provider
+	// latest maps a model line named without a version ("claude-opus") to
+	// the id of its newest profile. See profileFile.Latest.
+	latest map[string]string
 }
 
 // Provider is one host and account a profile is reached through: the thing
@@ -97,6 +100,13 @@ func Default() *Registry {
 type profileFile struct {
 	Providers map[string]yaml.Node `yaml:"providers"`
 	Profiles  []yaml.Node          `yaml:"profiles"`
+	// Latest names a model line without its version and the profile a caller
+	// who says only that gets: the newest one measured. An application that
+	// names the line moves to the next version with a library release and no
+	// change of its own; one that names a version keeps it. A table, not a
+	// prefix match: the line's name is written out, and it points at an entry
+	// that was probed.
+	Latest map[string]string `yaml:"latest"`
 }
 
 // NewRegistry parses and validates a profile document.
@@ -220,7 +230,32 @@ func NewRegistry(doc []byte) (*Registry, error) {
 		stored := p
 		reg.byID[p.ID] = &stored
 	}
+	for _, line := range sortedKeys(file.Latest) {
+		id := file.Latest[line]
+		if _, taken := reg.byID[line]; taken {
+			return nil, fmt.Errorf("llmwire: latest names %q, which is a profile id; a line is named without its version", line)
+		}
+		target, ok := reg.byID[id]
+		if !ok {
+			return nil, fmt.Errorf("llmwire: latest %q points at %q, which does not exist", line, id)
+		}
+		// A route is one deployment's name for a model, not a version of it.
+		if target.Base != "" {
+			return nil, fmt.Errorf("llmwire: latest %q points at %q, which is a route (base %q); point at the model",
+				line, id, target.Base)
+		}
+	}
+	reg.latest = file.Latest
 	return reg, nil
+}
+
+// canonical is the profile id a caller's model name stands for: the name
+// itself, or the newest version of the line it names.
+func (r *Registry) canonical(id string) string {
+	if to, ok := r.latest[id]; ok {
+		return to
+	}
+	return id
 }
 
 // decodedEntry pairs a decoded profile with the YAML node it came from. The
@@ -373,7 +408,9 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-// Lookup returns the profile for an exact model id.
+// Lookup returns the profile for an exact model id, or for a line named
+// without its version (the document's latest: table): the newest profile of
+// that line, whose ID says which version it is.
 //
 // An unknown id is an ERROR, never a zero profile. The alternative — returning
 // something empty and letting capability checks read false — turns a typo into
@@ -385,7 +422,7 @@ func isLoopbackHost(host string) bool {
 // process and shared by every caller, so returning the stored pointer would make
 // one caller's experiment everyone else's configuration.
 func (r *Registry) Lookup(id string) (*Profile, error) {
-	if p, ok := r.byID[id]; ok {
+	if p, ok := r.byID[r.canonical(id)]; ok {
 		return p.clone(), nil
 	}
 	return nil, &UnknownModelError{ID: id, Known: sortedKeys(r.byID)}

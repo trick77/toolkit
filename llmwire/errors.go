@@ -61,6 +61,12 @@ var (
 	// ErrMalformedResponse because a caller retries the two differently — a
 	// proxy page is transient, a shape the endpoint chose to send is not.
 	ErrResponseShape = errors.New("response shape")
+	// ErrSchemaEnforcement is a 2xx whose constrained output (a JSON schema,
+	// a strict tool) came back not matching it: Anthropic's stop_reason
+	// schema_enforcement_failed. The content and every tool call of that
+	// reply are unusable, so none is returned as an answer; the same request
+	// sent again can succeed. The call was billed.
+	ErrSchemaEnforcement = errors.New("schema enforcement failed")
 
 	// The three bounds this package enforces on a call, so a caller can act
 	// on which one gave up without matching the message. Each is wrapped by

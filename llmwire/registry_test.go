@@ -181,6 +181,34 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 		}
 	})
 
+	t.Run("claude-opus-5-6 as the Messages probes read it", func(t *testing.T) {
+		p := mustLookup(t, reg, "claude-opus-5-6")
+		if p.Verified != VerifiedMeasured || p.WireAPI != WireMessages {
+			t.Errorf("verified %q wire_api %q; the Messages probes ran against it", p.Verified, p.WireAPI)
+		}
+		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault {
+			t.Error("MessagesRefusals: thinking.type disabled is a 400; the model always thinks")
+		}
+		if got := strings.Join(p.Reasoning.EffortValues, ","); got != "low,medium,high,xhigh,max" {
+			t.Errorf("MessagesEffortLadder: effort_values = %s; none and minimal were refused", got)
+		}
+		if p.Temperature.Supported || p.TopP.Supported {
+			t.Error("MessagesRefusals: temperature and top_p are a 400")
+		}
+		if p.Tools.SupportsForcedChoice || slices.Contains(p.Tools.ToolChoiceValues, "required") {
+			t.Error("MessagesRefusals: tool_choice any and tool are a 400")
+		}
+		if !p.Output.JSONSchema || p.Output.JSONObject {
+			t.Error("MessagesStructuredOutput: json_schema parsed; the protocol has no json_object")
+		}
+		if p.AssistantPrefill || !p.MidConversationSystem {
+			t.Error("MessagesConversationShapes: a prefill is a 400; MessagesSystemInPlace: a system turn in place was accepted")
+		}
+		if p.Limits.Context != 1_000_000 || p.Limits.MaxOutput != 128_000 {
+			t.Errorf("MessagesModelsListing: limits %+v", p.Limits)
+		}
+	})
+
 	t.Run("claude-fable-5-2 as the Messages probes read it", func(t *testing.T) {
 		p := mustLookup(t, reg, "claude-fable-5-2")
 		if p.Verified != VerifiedMeasured {
@@ -343,6 +371,67 @@ func TestLookup_IsExactNotPrefix(t *testing.T) {
 	for _, near := range []string{"glm-5.3", "glm-5.3-flash-preview", "mimo-v2.6-pro-2026", "MIMO-V2.6-PRO", "mimo-v2.6"} {
 		if _, err := reg.Lookup(near); err == nil {
 			t.Errorf("Lookup(%q) resolved; ids must match exactly", near)
+		}
+	}
+}
+
+// A line named without its version is the newest profile of that line, and
+// the profile says which version it is. Naming the version still pins it.
+func TestLookup_LineWithoutVersionIsItsNewestProfile(t *testing.T) {
+	reg := Default()
+	for line, want := range map[string]string{
+		"claude-opus": "claude-opus-5-6", "claude-fable": "claude-fable-5-2", "grok": "grok-4.7",
+	} {
+		if p := mustLookup(t, reg, line); p.ID != want || p.WireModelID != want {
+			t.Errorf("Lookup(%q) = %q on the wire %q, want %q", line, p.ID, p.WireModelID, want)
+		}
+	}
+	if p := mustLookup(t, reg, "claude-opus-5-5"); p.ID != "claude-opus-5-5" {
+		t.Errorf("a named version resolved to %q", p.ID)
+	}
+	// What a request sends is the version, never the line's name.
+	c := testClient(t, reg)
+	body := renderFor(t, c, ChatRequest{Model: "claude-opus", Messages: []Message{User("hi")}}, false)
+	if body["model"] != "claude-opus-5-6" {
+		t.Errorf("wire model = %v", body["model"])
+	}
+}
+
+// A gateway list names versions: a deployment is one, and a line would rebind
+// it to another profile with a release. A caller naming the line still reaches
+// the route while the line points at the listed version.
+func TestViaGateway_RefusesALineAndRoutesACallerNamingIt(t *testing.T) {
+	_, err := Default().viaGateway(map[string]string{"claude-opus": "opus-deployment"})
+	if err == nil || !strings.Contains(err.Error(), `list "claude-opus-5-6"`) {
+		t.Errorf("a line in the list: %v", err)
+	}
+	reg, err := Default().viaGateway(map[string]string{"claude-opus-5-6": "opus-deployment"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claude-opus", "claude-opus-5-6"} {
+		if p := mustLookup(t, reg, name); p.Gateway != gatewayProvider || p.WireModelID != "opus-deployment" {
+			t.Errorf("%s: gateway %q wire %q", name, p.Gateway, p.WireModelID)
+		}
+	}
+}
+
+func TestNewRegistry_LatestMustPointAtAModel(t *testing.T) {
+	const profiles = "profiles:\n  - id: m-1\n    max_tokens_param: max_tokens\n" +
+		"  - id: m-1-route\n    base: m-1\n"
+	for name, tc := range map[string]struct{ latest, want string }{
+		"unknown target":  {"latest:\n  m: m-2\n", "does not exist"},
+		"a profile's id":  {"latest:\n  m-1: m-1\n", "is a profile id"},
+		"a route":         {"latest:\n  m: m-1-route\n", "is a route"},
+		"a model":         {"latest:\n  m: m-1\n", ""},
+		"no table at all": {"", ""},
+	} {
+		_, err := NewRegistry([]byte(tc.latest + profiles))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: err %v, want %q", name, err, tc.want)
 		}
 	}
 }
