@@ -157,7 +157,7 @@ short calls and still guarantees nothing past 20k, which was not measured.
 |---|---|---|
 | `vision` | **false** | `MiMoImageInput` |
 | `max_tokens_param` | **both accepted and honoured** | `OutputCapParameter` |
-| `reasoning_effort` | **accepted** on chat/completions | `MiMoAcceptsReasoningEffort` |
+| `reasoning_effort` | **accepted** on chat/completions | a one-word-prompt probe, since retired for `MiMoReasoningEffortValues` |
 | `needs_include_usage` | **false** | `UsageReportingWithoutStreamOptions` |
 | `json_object` | **true** | `ResponseFormatSupport` |
 | `json_schema` | **true** | `ResponseFormatSupport` |

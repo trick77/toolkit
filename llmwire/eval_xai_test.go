@@ -21,8 +21,9 @@ import (
 // questions with no table there: the parameters xAI refuses, vision, the
 // error body, what a stream carries while the model thinks.
 //
-// Chat Completions is not probed: xAI calls it deprecated ("New integrations
-// should use Responses."), and the profile does not speak it.
+// Chat Completions gets one shared probe, ResponsesChatCompletionsTools: xAI
+// calls the route deprecated ("New integrations should use Responses."), and
+// the profile does not speak it.
 
 const xaiModel = "grok-4.7"
 
@@ -97,7 +98,7 @@ func TestProbe_XaiErrorBody(t *testing.T) {
 			[]byte(`{"model":"grok-0.0-does-not-exist","input":"ok","store":false}`))
 		// Status and code only: the message names the account's team id.
 		var apiErr *APIError
-		if !asAPIError(err, &apiErr) {
+		if !errors.As(err, &apiErr) {
 			t.Fatalf("FINDING: unknown model: not an APIError: %T", err)
 		}
 		t.Logf("FINDING: unknown model: status=%d code=%q message chars=%d",
@@ -121,7 +122,7 @@ func TestProbe_XaiErrorBody(t *testing.T) {
 			t.Errorf("the refused key is in the error text")
 		}
 		var apiErr *APIError
-		if asAPIError(err, &apiErr) {
+		if errors.As(err, &apiErr) {
 			t.Logf("FINDING: refused key: status=%d code=%q type=%q message=%q; ErrAuth=%v",
 				apiErr.StatusCode, apiErr.Code, apiErr.Type, apiErr.Message, errors.Is(err, ErrAuth))
 			return
@@ -134,7 +135,7 @@ func TestProbe_XaiErrorBody(t *testing.T) {
 // ShowReasoning: a caller's idle guard re-arms on data frames only, so a
 // thinking phase with no frames has to fit under it. Shapes only, never text.
 func TestProbe_XaiStreamWhileThinking(t *testing.T) {
-	c := responsesClient(t, xaiModel)
+	c := probeClient(t, xaiModel)
 	for _, show := range []bool{false, true} {
 		name := "summary-not-asked"
 		if show {

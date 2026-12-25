@@ -210,8 +210,8 @@ needs its total added by hand.
 4. **Inconclusive is a `t.Skip`, never a pass.** `CachedTokensAreInsidePromptTokens`
    is the pattern: two of its four outcomes skip with the raw usage in the
    message. `accepted()` counts `finish_reason: length` as accepted (the
-   harness's own cap fired). A probe fails only when it cannot reach a
-   conclusion at all.
+   harness's own cap fired). A probe fails when it could not ask its question,
+   or when the finding contradicts what the library already relies on.
 
 ## 3. Probe matrix: existing probes
 
@@ -225,7 +225,7 @@ log line, never the vendor page.
 | (regression) | `ChatHonoursTheOutputCap` | the `tc` list | runs through `Chat`, so needs the registry entry with `max_tokens_param` set. Fails when count > 2x cap | run AFTER the profile entry exists |
 | `reasoning.can_be_disabled` | `ZaiThinkingCanBeDisabled` (glm) or `MiMoThinkingCanBeDisabled` (MiMo, per-model table) | copy the nearer probe, sending the control's OFF shape: `thinking:{"type":"disabled"}` for `toggle_object`, `reasoning_effort: none` for `effort` | REJECTED → `false`; ACCEPTED with the lane REPORTED and 0 → `true` | "not reported" is NOT zero: guard `Usage.Output.Reasoning != nil` before reading it, or a missing `completion_tokens_details` reads as proof the toggle worked. The retired V2.5 MiMo entries were doc-derived here; the V2.6 pair is measured. `enabled_by_default` is a SEPARATE bool, read it off a request with no knob at all |
 | `reasoning.effort_values`, `default_effort` | `ZaiReasoningEffortValues` (pattern) | copy for the new model | the exact ACCEPTED set, nothing wider; token count per tier goes in the comment | one overloaded code (`1210`) rejects both bad tiers and the disable toggle; the message names a subset of what it rejects. `default_effort` is what the vendor says, not measured |
-| `reasoning.control` accepted on chat | `MiMoAcceptsReasoningEffort` | copy for the new model | accepted → note "accepted, effect not established" unless reasoning tokens moved | accepted-and-ignored is indistinguishable from honoured on a one-word prompt |
+| `reasoning.control` accepted on chat | `MiMoReasoningEffortValues` | the model list | accepted → note "accepted, effect not established" unless reasoning tokens moved against the no-level control | keep a prompt that makes it think: accepted-and-ignored is indistinguishable from honoured on a one-word prompt |
 | `tools.format`, `tools.recover_inline_markup` | `MiMoToolCallFormat` + `MiMoToolFreeCall` | the model list in each | native, no markup → `native`. Markup in content/reasoning → `xml`. `recover_inline_markup` is defensive, not a capability: ON wherever the serving family has been seen leaking (both MiMo profiles), since it acts only when markup appears | "not reproduced" is not "refuted": the production leak needed a long tool-saturated history the probe does not build (FINDINGS.md, question 1). Spool the raw stream (§1) if in doubt |
 | `Message.ReasoningContent` replay | `MiMoReasoningReplayRequirement` | `const model` | rejected → the history builder must replay reasoning; record in FINDINGS, it is a type-shape finding not a profile bit | needs a native tool call in round one; skips otherwise |
 | idle bound | `LongestCommentOnlyGap` | the `tc` list, with the model's cap name | `MaxCommentGap` vs `DefaultIdleTimeout` (90s). Above 45s → warn; the data-only re-arm rule needs a per-profile escape hatch | reasoning at max with a small cap produced 1022 frames and ZERO content: "the cap counts reasoning" |
@@ -233,7 +233,7 @@ log line, never the vendor page.
 | `output.json_object`, `output.json_schema`, `output.strict_schema` | `ResponseFormatSupport` | the `tc` list | accepted and `honoured=true` → `true`. The schema's prompt names neither JSON nor the key, so only the schema can put it there. Strict is sent inside the schema block, so acceptance there is `strict_schema` | both vendors accept `json_schema` though neither documents it. A fenced reply can still arrive with the format set (`errors.go` `JSONObject` comment) |
 | `vision` | `MiMoImageInput` | the model list | rejected → `false`; accepted → `true` | the 404 body is SSE-framed (`data:{"error":…}`); `image_url` is a nested object, never a bare string |
 | `cost.cache_read` lane, usage containment | `CachedTokensAreInsidePromptTokens` | the `tc` list | INSIDE → pricing subtracts, nothing to set. BESIDE → stop: pricing needs a containment flag before this model can be priced | read the vendor's raw usage field name off the `raw=` log; the first non-zero `cached_tokens` is what confirmed Z.ai's spelling |
-| a decisions model (`endpoint: decisions`) | `DecideEveryKind`, `DecideCacheContainment` | the model list in each | pass → the reply shape and the cache lanes are measured; the `decision:` limits stay the doc's | no probe provokes a refusal or tries a limit |
+| a decisions model (`endpoint: decisions`) | `DecideEveryKind`, `DecideCacheContainment` | the model list in each | pass → the reply shape and the cache lanes are measured; the `decision:` limits stay the doc's | the cache probe skips when the second call reports no cache figure; no probe provokes a refusal or tries a limit |
 
 Wire-level observations to take from ANY of the runs above and put in the
 profile's `notes`: latency class (retired mimo-v2.5-pro 25-64s per call vs
@@ -273,8 +273,9 @@ Probe-writing rules (`eval_probe_test.go` head comment and the harness):
 
 - One question per probe. `t.Logf("FINDING ...")` IS the deliverable; the
   line becomes profile data and comment text.
-- Fail only when no conclusion is reachable. Rejected is a finding. Skip when
-  the answer cannot be read off the result.
+- Fail when the question could not be asked, or the finding contradicts what the
+  library relies on. Rejected is a finding. Skip when the answer cannot be read
+  off the result.
 - Raw `body` maps via `probeBody`, never a typed request: the point is to
   send shapes `Validate` would refuse.
 - Every call through `stream()` so the meter sees it. No retries: a failed

@@ -3,11 +3,8 @@ package llmwire
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 	"testing"
-	"time"
 )
 
 // Probes for the Responses protocol (wire_api: responses). The typed ones run
@@ -20,76 +17,18 @@ import (
 // against, one subtest each.
 var responsesModels = []string{"gpt-6.2-sol", "grok-4.7"}
 
-func eachResponsesModel(t *testing.T, fn func(t *testing.T, model string)) {
-	t.Helper()
-	for _, model := range responsesModels {
-		t.Run(model, func(t *testing.T) { fn(t, model) })
-	}
-}
-
-// responsesClient is a FromEnv client for one Responses profile, or a skip.
-// A gateway without the catalog alias fakes the stream (responses.go head
-// comment): the first byte is the whole answer, so the header bound covers
-// the call.
-func responsesClient(t *testing.T, model string) *Client {
-	t.Helper()
-	evalGate(t)
-	c, err := FromEnv(model, Config{
-		HeaderTimeout: 3 * time.Minute,
-		IdleTimeout:   90 * time.Second,
-		CallTimeout:   3 * time.Minute,
-	})
-	if err != nil {
-		t.Skipf("live probe: %v", err)
-	}
-	return c
-}
-
-// responsesChat is one metered typed call.
-func responsesChat(t *testing.T, c *Client, model string, req ChatRequest) (*ChatResponse, []Warning, error) {
-	t.Helper()
-	req.Model = model
-	theMeter.reserve(t, model)
-	resp, warnings, err := c.Chat(context.Background(), req)
-	if resp != nil {
-		theMeter.record(model, resp.Usage)
-	}
-	return resp, warnings, err
-}
-
 // rawEndpoints is where a Responses model's raw probes go when it is not
 // OpenAI's.
 var rawEndpoints = map[string]endpoint{"grok-4.7": xaiEndpoint}
 
-// vendorRaw posts a hand-built body to route on the model's own host,
-// metered, and returns the 200 body or the APIError.
+// vendorRaw is postRaw on the model's own host.
 func vendorRaw(t *testing.T, route, model string, b body) (json.RawMessage, *APIError) {
 	t.Helper()
 	ep, ok := rawEndpoints[model]
 	if !ok {
 		ep = openaiEndpoint
 	}
-	c := ep.client(t)
-	b["model"] = model
-	raw, err := json.Marshal(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	theMeter.reserve(t, model)
-	resp, _, err := c.RawPost(context.Background(), route, raw)
-	if err != nil {
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) {
-			t.Fatalf("FINDING transport failure: %v", err)
-		}
-		return nil, apiErr
-	}
-	var w struct {
-		Usage json.RawMessage `json:"usage"`
-	}
-	_ = json.Unmarshal(resp, &w)
-	theMeter.record(model, parseUsage(w.Usage))
-	return resp, nil
+	return postRaw(t, ep, route, model, b, parseUsage)
 }
 
 // responsesRaw is vendorRaw on /responses, stateless as the library sends it.
@@ -120,7 +59,7 @@ func rawSummary(raw json.RawMessage) (status string, reasoning int64, usage json
 // request with no reasoning knob, whose reasoning count says whether the
 // model thinks unasked.
 func TestProbe_ResponsesEffortLadder(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
 		var accepted []string
 		for _, level := range append(append([]string(nil), effortLadder...), "bogus") {
 			raw, apiErr := responsesRaw(t, model, body{"input": "Reply with the single word: ok",
@@ -155,7 +94,7 @@ func TestProbe_ResponsesEffortLadder(t *testing.T) {
 // most 16 output tokens; acceptance alone proves nothing (glm accepted and
 // ignored the wrong spelling).
 func TestProbe_ResponsesOutputCap(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
 		raw, apiErr := responsesRaw(t, model, body{"max_output_tokens": 16, "reasoning": map[string]any{"effort": "low"},
 			"input": "Write a 300-word story about a lighthouse keeper."})
 		if apiErr != nil {
@@ -180,7 +119,7 @@ func TestProbe_ResponsesOutputCap(t *testing.T) {
 // TestProbe_ResponsesSampling: temperature and top_p, raw. A refusal of a
 // non-default value is followed by 1.0, which reads the forced_value shape.
 func TestProbe_ResponsesSampling(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
 		for _, param := range []string{"temperature", "top_p"} {
 			for _, v := range []float64{0.5, 1.0} {
 				raw, apiErr := responsesRaw(t, model, body{"input": "Reply with the single word: ok", param: v,
@@ -203,8 +142,8 @@ func TestProbe_ResponsesSampling(t *testing.T) {
 // FromEnv: a tool round that makes the model think, the round that replays
 // its reasoning, and the first round streamed.
 func TestProbe_ResponsesToolLoop(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
-		responsesToolLoop(t, model, responsesClient(t, model), 2000, digitSumPrompt)
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
+		responsesToolLoop(t, model, probeClient(t, model), 2000, digitSumPrompt)
 	})
 }
 
@@ -215,13 +154,13 @@ func TestProbe_ResponsesToolLoop(t *testing.T) {
 // (responses.go head comment), so a failure reads against those facts.
 func TestProbe_SolResponsesToolLoop(t *testing.T) {
 	const model = "gpt-6.1-sol"
-	responsesToolLoop(t, model, responsesClient(t, model), 4000, cantonsPrompt)
+	responsesToolLoop(t, model, probeClient(t, model), 4000, cantonsPrompt)
 }
 
 // The tool-loop prompts: arithmetic, so the model reasons. A trivial prompt
 // reported reasoning_tokens 0 on gpt-6.1-sol even at effort high, and
 // gpt-6.2-sol answered cantonsPrompt with 0 too (2026-11-20); the digit sum
-// makes it work.
+// makes it work. The Messages probes send cantonsPrompt too.
 const (
 	cantonsPrompt = "Think carefully first: take the number of cantons in Switzerland, multiply by the number of " +
 		"letters in its capital, subtract 70. If the result is even, the city is Bern, otherwise Basel. Then call " +
@@ -243,7 +182,7 @@ func responsesToolLoop(t *testing.T, model string, c *Client, maxTokens int, pro
 		MaxTokens:  ptr(maxTokens),
 	}
 
-	r1, _, err := responsesChat(t, c, model, req)
+	r1, _, err := meteredChat(t, c, model, req)
 	if err != nil {
 		t.Fatalf("FINDING round 1 REJECTED: %v", err)
 	}
@@ -260,7 +199,7 @@ func responsesToolLoop(t *testing.T, model string, c *Client, maxTokens int, pro
 
 	req.Messages = append(req.Messages, r1.Assistant(),
 		ToolResult(r1.ToolCalls[0].ID, `{"temp_c":14,"sky":"overcast"}`))
-	r2, _, err := responsesChat(t, c, model, req)
+	r2, _, err := meteredChat(t, c, model, req)
 	if err != nil {
 		t.Fatalf("FINDING round 2 (reasoning replay) REJECTED: %v", err)
 	}
@@ -324,8 +263,8 @@ var timeTool = Tool{Name: "get_time", Description: "Current local time in a city
 // would not pick it on its own, and two independent questions for parallel
 // calls.
 func TestProbe_ResponsesToolChoice(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
-		c := responsesClient(t, model)
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		for _, tc := range []struct {
 			name   string
 			prompt string
@@ -338,7 +277,7 @@ func TestProbe_ResponsesToolChoice(t *testing.T) {
 			{"parallel", "What is the weather in Bern and the local time in Zurich? Use the tools, both at once.",
 				[]Tool{weatherTool, timeTool}, ToolChoice{Mode: ToolChoiceAuto}},
 		} {
-			resp, _, err := responsesChat(t, c, model, ChatRequest{Messages: []Message{User(tc.prompt)}, Tools: tc.tools,
+			resp, _, err := meteredChat(t, c, model, ChatRequest{Messages: []Message{User(tc.prompt)}, Tools: tc.tools,
 				ToolChoice: tc.choice, Reasoning: ReasoningEffort("low"), MaxTokens: ptr(1000)})
 			if err != nil {
 				t.Errorf("FINDING %s REJECTED: %v", tc.name, err)
@@ -356,15 +295,15 @@ func TestProbe_ResponsesToolChoice(t *testing.T) {
 // TestProbe_ResponsesStructuredOutput: text.format json_schema strict, then
 // json_object.
 func TestProbe_ResponsesStructuredOutput(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
-		c := responsesClient(t, model)
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		for _, f := range []ResponseFormat{
 			{Kind: FormatJSONSchema, Name: "capital", Strict: true, Schema: map[string]any{
 				"type": "object", "additionalProperties": false, "required": []any{"city", "canton"},
 				"properties": map[string]any{"city": map[string]any{"type": "string"}, "canton": map[string]any{"type": "string"}}}},
 			{Kind: FormatJSONObject},
 		} {
-			resp, _, err := responsesChat(t, c, model, ChatRequest{
+			resp, _, err := meteredChat(t, c, model, ChatRequest{
 				Messages:       []Message{User("Name the capital of Switzerland and its canton, as JSON with keys city and canton.")},
 				ResponseFormat: f, Reasoning: ReasoningEffort("low"), MaxTokens: ptr(1000),
 			})
@@ -387,15 +326,14 @@ func TestProbe_ResponsesStructuredOutput(t *testing.T) {
 // cached_tokens sits against input_tokens, and whether a write lane is
 // reported at all.
 func TestProbe_ResponsesCacheContainment(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
-		c := responsesClient(t, model)
-		long := fmt.Sprintf("Run %d. ", cacheProbeNonce) +
-			strings.Repeat("The quick brown fox jumps over the lazy dog near the riverbank at dawn. ", 400)
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
+		long := fmt.Sprintf("Run %d. ", cacheProbeNonce) + foxFiller
 		req := ChatRequest{Messages: []Message{System(long), User("Reply with the single word: ok")},
 			Reasoning: ReasoningEffort("low"), MaxTokens: ptr(500)}
 		var got [2]*ChatResponse
 		for i := range got {
-			resp, _, err := responsesChat(t, c, model, req)
+			resp, _, err := meteredChat(t, c, model, req)
 			if err != nil {
 				t.Fatalf("FINDING call %d REJECTED: %v", i+1, err)
 			}
@@ -436,7 +374,7 @@ func TestProbe_ResponsesCacheContainment(t *testing.T) {
 // pair there; whether the vendor host does decides only a finding, the
 // profile speaks Responses either way.
 func TestProbe_ResponsesChatCompletionsTools(t *testing.T) {
-	eachResponsesModel(t, func(t *testing.T, model string) {
+	eachModel(t, responsesModels, func(t *testing.T, model string) {
 		raw, apiErr := vendorRaw(t, routeChat, model, body{
 			"messages":              []any{map[string]any{"role": "user", "content": "Call get_weather for Bern."}},
 			"tools":                 []any{map[string]any{"type": "function", "function": map[string]any{"name": "get_weather", "description": "Current weather for a city", "parameters": weatherTool.Parameters}}},
