@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -208,11 +209,11 @@ func clientOn(t *testing.T, url string, cfg ...Config) *Client {
 	return New(c)
 }
 
-// streamClient is clientOn with the bounds every streaming test wants: idle as
-// given, and a 20s call cap so a hung stream fails the test before go test does.
-func streamClient(t *testing.T, url string, idle time.Duration) *Client {
+// streamClient is clientOn with bounds that end a hung stream, so it fails its
+// test before go test's own timeout fails them all.
+func streamClient(t *testing.T, url string) *Client {
 	t.Helper()
-	return clientOn(t, url, Config{IdleTimeout: idle, CallTimeout: 20 * time.Second})
+	return clientOn(t, url, Config{IdleTimeout: hangGuard, CallTimeout: hangGuard})
 }
 
 // bubbleClient is clientOn against handler over an in-memory network, for the
@@ -279,6 +280,15 @@ type readOpts struct {
 	start    time.Time
 }
 
+// quietGuard is a stall guard that never fires. Not for a benchmark's loop:
+// each one keeps its timer until the test ends.
+func quietGuard(t *testing.T) *stallGuard {
+	t.Helper()
+	guard := newStallGuard(func() {}, time.Hour, stallHeaders)
+	t.Cleanup(guard.stop)
+	return guard
+}
+
 // readSSE runs body through readStream under a guard that never fires, which
 // is what lets a test assert parsing alone, and collects every event.
 func readSSE(t *testing.T, body string, o readOpts) (StreamResult, []streamEvent, []Warning, error) {
@@ -286,12 +296,8 @@ func readSSE(t *testing.T, body string, o readOpts) (StreamResult, []streamEvent
 	if o.clock == nil {
 		o.clock, o.start = time.Now, time.Now()
 	}
-	_, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	guard := newStallGuard(cancel, time.Hour, stallHeaders)
-	defer guard.stop()
 	var events []streamEvent
-	res, warnings, err := readStream(strings.NewReader(body), guard, streamBounds{idle: time.Hour}, func(ev streamEvent) {
+	res, warnings, err := readStream(strings.NewReader(body), quietGuard(t), streamBounds{idle: time.Hour}, func(ev streamEvent) {
 		events = append(events, ev)
 	}, Redact, o.recovery, o.clock, o.start)
 	if err != nil && !o.keepErr {
@@ -313,10 +319,15 @@ func readFixture(t *testing.T, body string) (StreamResult, error) {
 
 func ptr[T any](v T) *T { return &v }
 
-// i64 spells the typed pointer where ptr(int64(5)) would read worse; f64 is
-// ptr(0.5), and new tests write that.
-func f64(v float64) *float64 { return &v }
-func i64(v int64) *int64     { return &v }
+// i64 spells the typed pointer where ptr(int64(5)) would read worse.
+func i64(v int64) *int64 { return &v }
+
+// --- warnings ---------------------------------------------------------------
+
+// hasWarning reports a warning about feature whose details contain detail.
+func hasWarning(ws []Warning, feature, detail string) bool {
+	return slices.ContainsFunc(ws, func(w Warning) bool { return w.Feature == feature && strings.Contains(w.Details, detail) })
+}
 
 // --- fixtures ---------------------------------------------------------------
 

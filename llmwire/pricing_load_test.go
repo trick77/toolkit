@@ -1,7 +1,6 @@
 package llmwire
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -219,13 +218,7 @@ func TestCostBlock_LoadRefusals(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(tc.doc))
-			if err == nil {
-				t.Fatalf("expected the load to fail")
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v\nwant it to mention %q", err, tc.want)
-			}
+			wantLoadError(t, tc.doc, tc.want)
 		})
 	}
 }
@@ -242,13 +235,7 @@ func TestCostBlock_DerivedProfileCannotRestateCost(t *testing.T) {
       cache_write: 0
       output: 0.02
 ` + goodProvenance
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("a derived profile setting cost should be refused")
-	}
-	if !strings.Contains(err.Error(), "cost") {
-		t.Errorf("error = %v", err)
-	}
+	wantLoadError(t, doc, "cost")
 }
 
 // The decimal spelling in the file is converted from its literal TEXT, never
@@ -380,11 +367,7 @@ func TestReasoning_BudgetParamIsControlSpecific(t *testing.T) {
       can_be_disabled: true
       control: budget_tokens
 `
-	if _, err := NewRegistry([]byte(budget)); err == nil {
-		t.Error("budget control without budget_param should be refused")
-	} else if !strings.Contains(err.Error(), "budget_param is empty") {
-		t.Errorf("error = %v", err)
-	}
+	wantLoadError(t, budget, "budget_param is empty")
 
 	if _, err := NewRegistry([]byte(budget + "      budget_param: thinking_budget\n")); err != nil {
 		t.Errorf("budget control with budget_param should load: %v", err)
@@ -403,11 +386,7 @@ func TestReasoning_BudgetParamIsControlSpecific(t *testing.T) {
       effort_values: [low, high]
       budget_param: thinking_budget
 `
-	if _, err := NewRegistry([]byte(effort)); err == nil {
-		t.Error("budget_param on an effort model should be refused")
-	} else if !strings.Contains(err.Error(), "takes no budget") {
-		t.Errorf("error = %v", err)
-	}
+	wantLoadError(t, effort, "takes no budget")
 }
 
 // The embedding block is embeddings-only, the mirror of the guard that keeps
@@ -418,13 +397,7 @@ func TestEmbedding_BlockIsRefusedOnAChatProfile(t *testing.T) {
 		"    embedding: {dimensions: true}\n",
 		"    embedding: {default_dimensions: 1536}\n",
 	} {
-		_, err := NewRegistry([]byte(chatHead + block))
-		if err == nil {
-			t.Fatalf("a chat profile declaring %s should be refused", strings.TrimSpace(block))
-		}
-		if !strings.Contains(err.Error(), "must not declare embedding") {
-			t.Errorf("error = %v", err)
-		}
+		wantLoadError(t, chatHead+block, "must not declare embedding")
 	}
 }
 
@@ -440,13 +413,7 @@ func TestEmbedding_DefaultDimensionsIsRequired(t *testing.T) {
     verified: measured
     limits: {context: 8191}
 `
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("an embeddings profile without default_dimensions should be refused")
-	}
-	if !strings.Contains(err.Error(), "default_dimensions") {
-		t.Errorf("error = %v", err)
-	}
+	wantLoadError(t, doc, "default_dimensions")
 
 	if _, err := NewRegistry([]byte(doc + "    embedding: {default_dimensions: 768}\n")); err != nil {
 		t.Errorf("a stated default_dimensions should load: %v", err)

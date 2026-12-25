@@ -22,7 +22,7 @@ func TestStream_WarningsAreRaceFreeWhilePolled(t *testing.T) {
 		"data: [DONE]")
 	srv := sseServer(t, lines, reply{gap: time.Millisecond})
 
-	s, _, err := streamClient(t, srv.URL, 5*time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}

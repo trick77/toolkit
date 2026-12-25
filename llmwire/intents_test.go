@@ -445,7 +445,7 @@ func TestMaxAnswerTokens_BudgetDropPrecedesTheThinkingChecks(t *testing.T) {
     limits: {context: 200000, max_output: 16384}
 `))
 	pl, warnings, err := c.plan(ChatRequest{Model: "b", Messages: []Message{User("hi")},
-		Reasoning: ReasoningBudget(20000), MaxAnswerTokens: ptr(500), Temperature: f64(0.3), BestEffort: true}, false)
+		Reasoning: ReasoningBudget(20000), MaxAnswerTokens: ptr(500), Temperature: ptr(0.3), BestEffort: true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

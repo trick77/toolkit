@@ -22,7 +22,7 @@ func absent(t *testing.T, body map[string]any, key string) {
 	}
 }
 
-// THE test this whole phase exists for. glm-5.3-flash accepts
+// glm-5.3-flash accepts
 // max_completion_tokens and silently ignores it: a cap of 16 returned 481
 // completion tokens with finish_reason "stop" and no error anywhere. The cap is
 // written once by the caller and spelled by the profile, and exactly one spelling

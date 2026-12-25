@@ -265,12 +265,8 @@ var solStream = []string{
 
 func readResponsesSSE(t *testing.T, lines []string) (StreamResult, []streamEvent, error) {
 	t.Helper()
-	_, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	guard := newStallGuard(cancel, time.Hour, stallHeaders)
-	defer guard.stop()
 	var events []streamEvent
-	res, err := readResponsesStream(strings.NewReader(strings.Join(lines, "\n\n")+"\n\n"), guard,
+	res, err := readResponsesStream(strings.NewReader(sseBody(lines)), quietGuard(t),
 		streamBounds{idle: time.Hour}, func(ev streamEvent) { events = append(events, ev) }, Redact, time.Now, time.Now())
 	return res, events, err
 }

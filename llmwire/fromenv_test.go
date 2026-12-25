@@ -319,15 +319,9 @@ func TestFromEnv_logsItsSettings(t *testing.T) {
 	if strings.Count(got, "\n") != 1 {
 		t.Fatalf("want exactly one line, got:\n%s", got)
 	}
-	for _, want := range []string{
-		"model=mimo-v2.6-pro", "provider=mimo", "base_url=https://token-plan-sgp.xiaomimimo.com/v1",
+	wantAll(t, got, "model=mimo-v2.6-pro", "provider=mimo", "base_url=https://token-plan-sgp.xiaomimimo.com/v1",
 		`msg="client configured" lib=llmwire`, "api_key=LLMWIRE_MIMO_API_KEY", "emulate_opencode=true",
-		"header_timeout=1m0s", "idle_timeout=1m30s", "call_timeout=15m0s",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in %s", want, got)
-		}
-	}
+		"header_timeout=1m0s", "idle_timeout=1m30s", "call_timeout=15m0s")
 	if strings.Contains(got, "secret") {
 		t.Errorf("the key's value reached the log: %s", got)
 	}

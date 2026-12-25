@@ -52,12 +52,7 @@ func TestSpoolTransport_WritesStatusHeadersAndBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(raw)
-	for _, want := range []string{"HTTP/1.1 200 OK\n", "X-Request-Id: req-1\r\n", "Content-Type: text/event-stream\r\n", "\r\n\n" + body} {
-		if !strings.Contains(got, want) {
-			t.Errorf("spool file lacks %q:\n%s", want, got)
-		}
-	}
+	wantAll(t, string(raw), "HTTP/1.1 200 OK\n", "X-Request-Id: req-1\r\n", "Content-Type: text/event-stream\r\n", "\r\n\n"+body)
 	info, err := os.Stat(filepath.Join(dir, files[0]))
 	if err != nil {
 		t.Fatal(err)

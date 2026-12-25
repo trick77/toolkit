@@ -271,9 +271,8 @@ func TestFromEnvModels_ExplicitEndpoint(t *testing.T) {
 	}
 }
 
-// The single-model constructor is untouched: a FromEnv client still serves any
-// model on its host.
-func TestFromEnv_StillServesAnyModel(t *testing.T) {
+// A FromEnv client serves any model on its host.
+func TestFromEnv_ServesAnyModelOnItsHost(t *testing.T) {
 	srv := recordingServer(t)
 	reg := registryFrom(t, multiDoc)
 	c, err := FromEnv("mb", Config{Registry: reg, BaseURL: srv.URL})
