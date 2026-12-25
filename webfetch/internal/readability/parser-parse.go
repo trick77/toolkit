@@ -1,7 +1,6 @@
 package readability
 
 import (
-	"fmt"
 	"io"
 	nurl "net/url"
 
@@ -12,23 +11,11 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Parse parses a reader and find the main readable content. The input must
-// be UTF-8.
-func (ps *Parser) Parse(input io.Reader, pageURL *nurl.URL) (Article, error) {
-	// Parse input
-	doc, err := html.Parse(normalizeTextEncoding(input))
-	if err != nil {
-		return Article{}, fmt.Errorf("failed to parse input: %w", err)
-	}
-
-	return ps.ParseAndMutate(doc, pageURL)
-}
-
-// normalizeTextEncoding convert text encoding from NFD to NFC.
-// It also remove soft hyphen since apparently it's useless in web.
+// NormalizeText converts UTF-8 text from NFD to NFC and removes soft hyphens,
+// useless in web pages; run it before html.Parse and ParseAndMutate.
 // See: https://web.archive.org/web/19990117011731/http://www.hut.fi/~jkorpela/shy.html
 // (From go-shiori/dom's Parse, which ran it after its charset guess.)
-func normalizeTextEncoding(r io.Reader) io.Reader {
+func NormalizeText(r io.Reader) io.Reader {
 	fnSoftHyphen := func(r rune) bool { return r == 0xAD } // U+00AD SOFT HYPHEN
 	softHyphenSet := runes.Predicate(fnSoftHyphen)
 	transformer := transform.Chain(norm.NFD, runes.Remove(softHyphenSet), norm.NFC)
@@ -52,22 +39,11 @@ func (ps *Parser) ParseAndMutate(doc *html.Node, pageURL *nurl.URL) (Article, er
 		cleanConditionally: true,
 	}
 
-	// Avoid parsing too large documents, as per configuration option
-	if ps.MaxElemsToParse > 0 {
-		numTags := len(dom.GetElementsByTagName(ps.doc, "*"))
-		if numTags > ps.MaxElemsToParse {
-			return Article{}, fmt.Errorf("documents too large: %d elements", numTags)
-		}
-	}
-
 	// Unwrap image from noscript
 	ps.unwrapNoscriptImages(ps.doc)
 
 	// Extract JSON-LD metadata before removing scripts
-	var jsonLd map[string]string
-	if !ps.DisableJSONLD {
-		jsonLd = ps.getJSONLD()
-	}
+	jsonLd := ps.getJSONLD()
 
 	// Remove script tags from the document.
 	ps.removeScripts(ps.doc)

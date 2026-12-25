@@ -16,9 +16,8 @@
 // configured to match markdownify's defaults (ATX headings, "*" bullets, "*"
 // emphasis). On typical pages this is byte-identical to the Python output; the
 // only observed difference is readability's URL normalization (e.g. a trailing
-// slash added to bare links). Staying in-process (no Node, no subprocess) is
-// also what makes the sidecar container removable, which is the point of this
-// package.
+// slash added to bare links). Extraction stays in-process: no Node, no
+// subprocess.
 //
 // Beyond upstream, Options offers opt-in extensions (IncludeMetadata,
 // PDFHandler, FullPage / Selector / ExcludeSelectors) that default to off, and
@@ -38,7 +37,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -215,7 +213,7 @@ func Fetch(ctx context.Context, rawURL string, opts Options) (string, error) {
 }
 
 // FetchResult is Fetch plus the response Content-Type and, for content returned
-// raw, the whole decoded body (see Result's Body). It has the same error
+// raw, the whole body as sent (see Result's Body). It has the same error
 // contract as Fetch: on any error it returns the zero Result.
 func FetchResult(ctx context.Context, rawURL string, opts Options) (Result, error) {
 	if strings.TrimSpace(rawURL) == "" {
@@ -285,7 +283,7 @@ type fetched struct {
 func fetchURL(ctx context.Context, rawURL string, opts Options) (fetched, error) {
 	client := &http.Client{
 		Timeout:       fetchTimeout,
-		Transport:     sharedTransport(),
+		Transport:     transport,
 		CheckRedirect: checkRedirect,
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -405,10 +403,10 @@ func readBody(r io.Reader, limit int64) ([]byte, error) {
 }
 
 // decodeBody converts the body to a valid UTF-8 string. The charset is taken,
-// in order, from the Content-Type header, a BOM, or an HTML meta charset (the
-// browser rules charset.DetermineEncoding implements); with none of those a
-// valid-UTF-8 body is taken as UTF-8, and only a body that is not valid UTF-8
-// falls back to the library's windows-1252 guess.
+// in order, from a BOM, the Content-Type header, or an HTML meta charset (the
+// browser rules charset.DetermineEncoding implements). A valid-UTF-8 body wins
+// over a meta charset (but for ISO-2022-JP, below); one that is not valid UTF-8
+// and names no charset gets the library's guess, windows-1252 as a last resort.
 //
 // This is a superset of upstream's httpx response.text, which honours the
 // header charset and otherwise assumes UTF-8: the BOM / meta / legacy-guess
@@ -426,8 +424,8 @@ func decodeBody(body []byte, contentType string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Decoders substitute U+FFFD for undecodable input; enforce the invariant
-	// regardless, since sliceRunes relies on it.
+	// The library's UTF-8 guess is encoding.Nop, which passes invalid bytes
+	// through; sliceRunes relies on valid UTF-8.
 	return strings.ToValidUTF8(string(decoded), "\uFFFD"), nil
 }
 
@@ -485,10 +483,9 @@ func extractContentFromHTML(page string, base *url.URL, opts Options) string {
 			return bad
 		}
 	}
-	// Readability's Parse normalizes the text (NFC, soft hyphens removed)
-	// before parsing; every mode does the same here, so a page reads the same
-	// whichever mode extracts it. A page already normal skips the transform:
-	// on it the transform is the identity.
+	// Every mode normalizes the text (NFC, soft hyphens removed) before parsing,
+	// so a page reads the same whichever mode extracts it. A page already normal
+	// skips the transform: on it the transform is the identity.
 	var src io.Reader = strings.NewReader(page)
 	if !isNormalText(page) {
 		src = readability.NormalizeText(src)
@@ -789,31 +786,20 @@ func callPDFHandler(ctx context.Context, h func(context.Context, []byte) (string
 	return h(ctx, body)
 }
 
-var (
-	transportOnce sync.Once
-	transport     *http.Transport
-)
-
-// sharedTransport returns the package-wide HTTP transport, built once. Sharing
-// it across calls reuses connections and TLS sessions instead of stranding an
-// idle keep-alive connection (and its goroutines) per fetch. Its dialer
-// enforces the SSRF guard on every new connection; a pooled connection was
-// validated when it was dialed. Redirects are followed by the client (like
-// httpx follow_redirects=True) and each hop is re-dialed through the guard.
-func sharedTransport() *http.Transport {
-	transportOnce.Do(func() {
-		transport = &http.Transport{
-			// No proxy, deliberately: a proxy would move egress outside the
-			// guarded dialer, which is where the SSRF check lives.
-			Proxy:                 nil,
-			DialContext:           dialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          100,
-			MaxIdleConnsPerHost:   10,
-			IdleConnTimeout:       30 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: time.Second,
-		}
-	})
-	return transport
+// transport is the package-wide HTTP transport. Sharing it across calls reuses
+// connections and TLS sessions instead of stranding an idle keep-alive
+// connection (and its goroutines) per fetch. Its dialer enforces the SSRF guard
+// on every new connection; a pooled connection was validated when it was
+// dialed. Redirects are followed by the client (like httpx
+// follow_redirects=True) and each hop is re-dialed through the guard.
+var transport = &http.Transport{
+	// No proxy, deliberately: a proxy would move egress outside the
+	// guarded dialer, which is where the SSRF check lives.
+	Proxy:               nil,
+	DialContext:         dialContext,
+	ForceAttemptHTTP2:   true,
+	MaxIdleConns:        100,
+	MaxIdleConnsPerHost: 10,
+	IdleConnTimeout:     30 * time.Second,
+	TLSHandshakeTimeout: 10 * time.Second,
 }
