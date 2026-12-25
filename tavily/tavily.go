@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -21,6 +22,9 @@ const (
 	DefaultMaxResults = 5
 	// MaxResults is the most results one Query gets.
 	MaxResults = 10
+	// DefaultTimeout bounds one Search: a context without a deadline must
+	// not wait forever on a server that never answers.
+	DefaultTimeout = 30 * time.Second
 
 	// maxBody bounds Tavily's reply: a page of results, never megabytes.
 	maxBody = 2 << 20
@@ -80,6 +84,7 @@ type Client struct {
 	baseURL string
 	http    *http.Client
 	maxBody int64
+	timeout time.Duration
 }
 
 // Option configures a Client.
@@ -103,9 +108,18 @@ func WithBaseURL(base string) Option {
 	}
 }
 
+// WithTimeout bounds one Search, reply included; default DefaultTimeout.
+func WithTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.timeout = d
+		}
+	}
+}
+
 // New returns a client for the Tavily key.
 func New(key string, opts ...Option) *Client {
-	c := &Client{key: key, baseURL: DefaultBaseURL, http: http.DefaultClient, maxBody: maxBody}
+	c := &Client{key: key, baseURL: DefaultBaseURL, http: http.DefaultClient, maxBody: maxBody, timeout: DefaultTimeout}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -171,6 +185,8 @@ func (c *Client) Search(ctx context.Context, q Query) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/search", bytes.NewReader(body))
 	if err != nil {
 		return nil, err

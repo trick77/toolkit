@@ -12,11 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/trick77/toolkit/internal/netguard"
 )
 
 const (
@@ -41,6 +45,8 @@ const (
 	MaxImageBytes = 25 << 20
 
 	defaultPollInterval = 750 * time.Millisecond
+	// attemptTimeout bounds one read of a queue document (see attempt).
+	attemptTimeout = 30 * time.Second
 	// resultReserve is what a call with a deadline keeps back from polling
 	// for reading the result and downloading the image (see poll).
 	resultReserve = 20 * time.Second
@@ -71,20 +77,62 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("fal %s failed: status %d: %s", e.Stage, e.Status, e.Body)
 }
 
+// RequestError is every error of Generate after fal took the request: fal
+// may still render and bill it. RequestID names it at fal.
+type RequestError struct {
+	RequestID string
+	Err       error
+}
+
+func (e *RequestError) Error() string {
+	return fmt.Sprintf("%v (fal request %s)", e.Err, e.RequestID)
+}
+
+func (e *RequestError) Unwrap() error { return e.Err }
+
+// transportError marks a request that got no answer: worth another try.
+type transportError struct{ err error }
+
+func (e *transportError) Error() string { return e.err.Error() }
+func (e *transportError) Unwrap() error { return e.err }
+
+// transient reports whether a queue read may succeed when repeated: no
+// answer, or one that says the queue is busy or briefly broken.
+func transient(err error) bool {
+	var te *transportError
+	if errors.As(err, &te) {
+		return true
+	}
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return he.Status == http.StatusRequestTimeout || he.Status == http.StatusTooManyRequests || he.Status >= 500
+	}
+	return false
+}
+
 // Client talks to fal with one key. Safe for concurrent use.
 type Client struct {
-	key          string
-	baseURL      string
-	http         *http.Client
-	pollInterval time.Duration
-	pollTimeout  time.Duration
-	maxImage     int64
+	key           string
+	baseURL       string
+	http          *http.Client
+	files         *http.Client
+	pollInterval  time.Duration
+	pollTimeout   time.Duration
+	submitTimeout time.Duration
+	resultTimeout time.Duration
+	fetchTimeout  time.Duration
+	maxImage      int64
+	// fetchControl guards every connection Fetch opens; tests clear it to
+	// reach a loopback server.
+	fetchControl func(network, address string, c syscall.RawConn) error
 }
 
 // Option configures a Client.
 type Option func(*Client)
 
-// WithHTTPClient sets the client for every request; default http.DefaultClient.
+// WithHTTPClient sets the client for the queue's requests; default
+// http.DefaultClient. Fetch does not use it: it dials through its own guarded
+// transport.
 func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) {
 		if h != nil {
@@ -121,16 +169,62 @@ func WithPollInterval(d time.Duration) Option {
 	}
 }
 
+// WithSubmitTimeout bounds the submit; default 2 min, an edit uploads its
+// base image with it.
+func WithSubmitTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.submitTimeout = d
+		}
+	}
+}
+
+// WithResultTimeout bounds reading the result once the picture is done;
+// default 1 min.
+func WithResultTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.resultTimeout = d
+		}
+	}
+}
+
+// WithFetchTimeout bounds one Fetch, download included; default 1 min.
+func WithFetchTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.fetchTimeout = d
+		}
+	}
+}
+
 // New returns a client for the fal key.
 func New(key string, opts ...Option) *Client {
 	c := &Client{
-		key:          key,
-		baseURL:      DefaultBaseURL,
-		http:         http.DefaultClient,
-		pollInterval: defaultPollInterval,
-		pollTimeout:  DefaultPollTimeout,
-		maxImage:     MaxImageBytes,
+		key:           key,
+		baseURL:       DefaultBaseURL,
+		http:          http.DefaultClient,
+		pollInterval:  defaultPollInterval,
+		pollTimeout:   DefaultPollTimeout,
+		submitTimeout: 2 * time.Minute,
+		resultTimeout: time.Minute,
+		fetchTimeout:  time.Minute,
+		maxImage:      MaxImageBytes,
+		fetchControl:  netguard.Control,
 	}
+	// The image URL comes from fal's reply, and a redirect may lead anywhere:
+	// every connection is checked after name resolution. No proxy: the guard
+	// would judge the proxy's address instead of the file host's.
+	c.files = &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: c.fetchControl}
+			return d.DialContext(ctx, network, addr)
+		},
+		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        4,
+		IdleConnTimeout:     90 * time.Second,
+	}}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -191,7 +285,8 @@ type Image struct {
 }
 
 // Generate submits the request to fal's queue, polls it to completion and
-// reads the result. An error after the submit may still be billed by fal.
+// reads the result. An error after the submit is a *RequestError: fal may
+// still render and bill that request.
 func (c *Client) Generate(ctx context.Context, req Request) (Image, error) {
 	job, err := c.prepare(req)
 	if err != nil {
@@ -201,6 +296,15 @@ func (c *Client) Generate(ctx context.Context, req Request) (Image, error) {
 	if err != nil {
 		return Image{}, err
 	}
+	img, err := c.await(ctx, job, submitted)
+	if err != nil {
+		return Image{}, &RequestError{RequestID: submitted.RequestID, Err: err}
+	}
+	return img, nil
+}
+
+// await sees a submitted request through to its image.
+func (c *Client) await(ctx context.Context, job job, submitted submitResponse) (Image, error) {
 	status, err := c.poll(ctx, submitted.StatusURL)
 	if err != nil {
 		return Image{}, err
@@ -212,8 +316,8 @@ func (c *Client) Generate(ctx context.Context, req Request) (Image, error) {
 	if responseURL == "" {
 		return Image{}, errors.New("fal result did not include a response URL")
 	}
-	var result resultResponse
-	if err := c.getJSON(ctx, responseURL, "result", &result); err != nil {
+	result, err := c.result(ctx, responseURL)
+	if err != nil {
 		return Image{}, err
 	}
 	// With the safety checker on (see submit) a flagged picture comes back
@@ -246,19 +350,24 @@ func (c *Client) Generate(ctx context.Context, req Request) (Image, error) {
 
 // Fetch downloads a generated image (Image.URL) and returns its bytes and
 // MIME type. The key is not sent: fal's files are served by another host. An
-// image over MaxImageBytes is an error.
+// image over MaxImageBytes is an error, and so is a URL or a redirect that
+// leads to an address that is not public (loopback, LAN, link-local).
 func (c *Client) Fetch(ctx context.Context, imageURL string) ([]byte, string, error) {
 	u, err := url.Parse(imageURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, "", errors.New("fal: image URL must be http or https")
 	}
+	// Covers the body too: a file host that stalls mid-download must not
+	// hold the caller.
+	ctx, cancel := context.WithTimeout(ctx, c.fetchTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.files.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("fal: image download failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -327,9 +436,10 @@ func (c *Client) prepare(req Request) (job, error) {
 			return job{}, err
 		}
 		j.baseURL, j.inputs = baseURL, [][2]int{{w, h}}
-		// An edit keeps its base's shape unless the call names one: a wide
-		// photo must not come back square.
-		if aspect == 0 && req.Width == 0 && req.Height == 0 && w > 0 && h > 0 {
+		// An edit keeps its base's shape unless the call names one, by a
+		// ratio or by both sides: a wide photo must not come back square,
+		// and one side alone completes from the base.
+		if aspect == 0 && (req.Width == 0 || req.Height == 0) && w > 0 && h > 0 {
 			aspect = clampAspect(float64(w) / float64(h))
 		}
 	}
@@ -436,6 +546,8 @@ func (c *Client) submit(ctx context.Context, j job) (submitResponse, error) {
 	if err != nil {
 		return submitResponse{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.submitTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return submitResponse{}, err
@@ -465,37 +577,87 @@ func (c *Client) poll(ctx context.Context, statusURL string) (statusResponse, er
 	defer cancel()
 	ticker := time.NewTicker(c.pollInterval)
 	defer ticker.Stop()
+	// last is the transient failure of the latest poll, nil after an answer.
+	var last error
 	for {
 		var status statusResponse
-		if err := c.getJSON(ctx, statusURL, "poll", &status); err != nil {
-			if ctx.Err() != nil {
-				return statusResponse{}, pollContextError(ctx.Err())
-			}
+		err := c.attempt(ctx, statusURL, "poll", &status)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return statusResponse{}, pollContextError(ctx.Err(), last)
+		case transient(err):
+			// fal goes on rendering and billing: one lost poll must not
+			// lose the picture. Polled again until the deadline.
+			last = err
+		case err != nil:
 			return statusResponse{}, err
-		}
-		if err := statusError(status); err != nil {
-			return statusResponse{}, err
-		}
-		switch strings.ToUpper(strings.TrimSpace(status.Status)) {
-		case "COMPLETED", "OK":
-			return status, nil
-		case "IN_QUEUE", "IN_PROGRESS":
 		default:
-			return statusResponse{}, fmt.Errorf("fal returned an unexpected status: %.100s", status.Status)
+			last = nil
+			if err := statusError(status); err != nil {
+				return statusResponse{}, err
+			}
+			switch strings.ToUpper(strings.TrimSpace(status.Status)) {
+			case "COMPLETED", "OK":
+				return status, nil
+			case "IN_QUEUE", "IN_PROGRESS":
+			default:
+				return statusResponse{}, fmt.Errorf("fal returned an unexpected status: %.100s", status.Status)
+			}
 		}
 		select {
 		case <-ctx.Done():
-			return statusResponse{}, pollContextError(ctx.Err())
+			return statusResponse{}, pollContextError(ctx.Err(), last)
 		case <-ticker.C:
 		}
 	}
 }
 
-func pollContextError(err error) error {
+// pollContextError names why polling ended; last is the transient failure
+// that was still being retried, if any.
+func pollContextError(err, last error) error {
+	what := "timed out"
 	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("fal generation canceled: %w", err)
+		what = "canceled"
 	}
-	return fmt.Errorf("fal generation timed out: %w", err)
+	if last != nil {
+		return fmt.Errorf("fal generation %s: %w (last poll: %w)", what, err, last)
+	}
+	return fmt.Errorf("fal generation %s: %w", what, err)
+}
+
+// result reads the finished request's result document, repeating a transient
+// failure until the result timeout: the picture is rendered and billed.
+func (c *Client) result(ctx context.Context, responseURL string) (resultResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.resultTimeout)
+	defer cancel()
+	for {
+		var out resultResponse
+		err := c.attempt(ctx, responseURL, "result", &out)
+		if err == nil {
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return resultResponse{}, fmt.Errorf("fal result not read: %w (last try: %w)", ctx.Err(), err)
+		}
+		if !transient(err) {
+			return resultResponse{}, err
+		}
+		pause := time.NewTimer(c.pollInterval)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return resultResponse{}, fmt.Errorf("fal result not read: %w (last try: %w)", ctx.Err(), err)
+		case <-pause.C:
+		}
+	}
+}
+
+// attempt is one read of a queue document, bounded on its own: a request
+// that hangs must leave time for the next try.
+func (c *Client) attempt(ctx context.Context, endpoint, stage string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	return c.getJSON(ctx, endpoint, stage, out)
 }
 
 // getJSON reads one of fal's queue documents. Their URLs come from fal's
@@ -518,7 +680,7 @@ func (c *Client) do(req *http.Request, stage string, out any) error {
 	req.Header.Set("Authorization", "Key "+c.key)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("fal %s: %w", stage, &transportError{err})
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -527,7 +689,7 @@ func (c *Client) do(req *http.Request, stage string, out any) error {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
 	if err != nil {
-		return err
+		return fmt.Errorf("fal %s: %w", stage, &transportError{err})
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("fal %s reply unreadable: %w", stage, err)
