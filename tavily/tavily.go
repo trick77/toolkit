@@ -244,7 +244,7 @@ func (q Query) request() (request, error) {
 	case req.Query == "":
 		return request{}, errors.New("tavily: query is required")
 	case req.MaxResults < 0:
-		return request{}, fmt.Errorf("tavily: max results must be between 1 and %d", MaxResults)
+		return request{}, errors.New("tavily: max results must not be negative")
 	case req.MaxResults == 0:
 		req.MaxResults = DefaultMaxResults
 	case req.MaxResults > MaxResults:
