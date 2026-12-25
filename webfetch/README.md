@@ -31,8 +31,8 @@ res, err := webfetch.FetchResult(ctx, "https://example.com/data.csv", webfetch.O
 
 ## What's different from upstream `mcp-server-fetch`
 
-Same tool contract — identical `fetch` schema, the `Contents of <url>:` wrapper,
-and the truncation / error strings — but:
+Same output contract — the `Contents of <url>:` wrapper and the truncation /
+error strings — but:
 
 - **In-process, no sidecar.** Runs directly inside your Go process: no Node
   subprocess, no Python runtime, no separate container to deploy or network-isolate.
@@ -64,22 +64,12 @@ The opt-in extensions default to off, so unless you enable them the output stays
 byte-identical to upstream. The body cap is the one default that is not
 upstream's, and it only changes the outcome for bodies larger than the cap.
 
-## Tool
+## Options
 
-The module exposes a single tool, equivalent to upstream `mcp-server-fetch`:
-
-**`fetch`** — Fetches a URL from the internet and extracts its contents as
-markdown.
-
-| Parameter     | Type    | Required | Default | Description                                        |
-| ------------- | ------- | -------- | ------- | -------------------------------------------------- |
-| `url`         | string  | yes      | —       | URL to fetch                                       |
-| `max_length`  | integer | no       | `5000`  | Maximum number of characters to return             |
-| `start_index` | integer | no       | `0`     | Start content from this character index            |
-| `raw`         | boolean | no       | `false` | Get raw content without markdown conversion        |
-
-(`webfetch.Fetch` maps these to the `Options` fields `MaxLength`, `StartIndex`,
-and `Raw`.)
+`MaxLength` (default 5000), `StartIndex` and `Raw` are upstream's `max_length`,
+`start_index` and `raw`. A caller that exposes its own fetch tool should keep
+those names: the truncation note tells the model to call the fetch tool with a
+`start_index`.
 
 ### Extension: `IncludeMetadata` (off by default)
 
@@ -168,9 +158,7 @@ the cap fails the fetch with a `Failed to fetch <url>: response body exceeds N
 bytes` error before any decoding, so a model-chosen (or prompt-injected) URL to
 a huge file cannot exhaust memory. `0` (the default) applies
 `webfetch.DefaultMaxBodyBytes` (10 MiB); a negative value disables the cap,
-which is upstream's unbounded behaviour. This is the only default that differs
-from upstream, and it only matters for bodies over the cap: anything smaller is
-processed identically.
+which is upstream's unbounded behaviour.
 
 ## Fidelity
 

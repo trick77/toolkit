@@ -18,12 +18,9 @@ import (
 // It is exported so a caller that makes its own requests gets the same guard:
 // set it as the Control of the net.Dialer its transport dials through.
 //
-// This replaces the SSRF protection that the deployment previously got for
-// free by isolating the fetch sidecar on its own Docker network: with fetch
-// now running in-process on the app network, a model-chosen (or prompt-
-// injected) URL could otherwise reach loopback, RFC1918 hosts, or the cloud
-// metadata endpoint (169.254.169.254). Blocking is done here, in the dialer,
-// because that is the only place the real destination IP is known.
+// A model-chosen (or prompt-injected) URL could otherwise reach loopback,
+// RFC1918 hosts or the cloud metadata endpoint (169.254.169.254). The dialer is
+// the only place the real destination IP is known.
 func GuardedControl(network, address string, c syscall.RawConn) error {
 	if err := netguard.Control(network, address, c); err != nil {
 		return fmt.Errorf("webfetch: %w", err)

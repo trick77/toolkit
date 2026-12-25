@@ -2,7 +2,8 @@
 // (v0.0.0-20230515143342-73569d674e1c, MIT, see LICENSE) that readability
 // uses: DOM-style helpers over golang.org/x/net/html. Function bodies are
 // unchanged, except that ReplaceChild returns on a nil parent instead of
-// panicking; unused helpers and the chardet-based Parse are dropped.
+// panicking and GetElementsByTagName has no "*"; unused helpers and the
+// chardet-based Parse are dropped.
 package dom
 
 import (
@@ -26,13 +27,12 @@ func QuerySelectorAll(doc *html.Node, selectors string) []*html.Node {
 
 // GetElementsByTagName returns a collection of all elements in the document with
 // the specified tag name, as an array of Node object.
-// The special tag "*" will represents all elements.
 func GetElementsByTagName(doc *html.Node, tagName string) []*html.Node {
 	var results []*html.Node
 	var finder func(*html.Node)
 
 	finder = func(node *html.Node) {
-		if node.Type == html.ElementNode && (tagName == "*" || node.Data == tagName) {
+		if node.Type == html.ElementNode && node.Data == tagName {
 			results = append(results, node)
 		}
 
@@ -280,8 +280,6 @@ func AppendChild(node *html.Node, child *html.Node) {
 // ReplaceChild replaces a child node within the given (parent) node.
 // If the new child is already exist in document, ReplaceChild() will move it
 // from its current position to replace old child. Returns both the new and old child.
-//
-// TODO: I'm note sure but I *think* there are some issues here. Check later I guess.
 func ReplaceChild(parent *html.Node, newChild *html.Node, oldChild *html.Node) (*html.Node, *html.Node) {
 	// Make sure parent is specified. Upstream's "parent == nil &&
 	// !IsVoidElement(parent)" panicked on nil and never checked void.

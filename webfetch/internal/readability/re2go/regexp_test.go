@@ -8,10 +8,10 @@ import (
 )
 
 // The generated matchers must agree with the regular expressions they were
-// generated from (the "Original pattern" in each .re file). Inputs are every
-// keyword, every keyword prefix (the DFA's partial-match and fallback
-// states), pairs of them, and seeded random strings over the keywords'
-// alphabet, each also upper-cased.
+// generated from (those in the .re files; IsNegativeClass in the split form
+// class-weight.re describes). Inputs are every keyword, every keyword prefix
+// (the DFA's partial-match and fallback states), pairs of them, nearMisses,
+// and seeded random strings over the keywords' alphabet, each also upper-cased.
 var matchers = []struct {
 	name string
 	fn   func(string) bool
@@ -23,6 +23,12 @@ var matchers = []struct {
 	{"IsPositiveClass", IsPositiveClass, regexp.MustCompile(`(?i)article|body|content|entry|hentry|h-entry|main|page|pagination|post|text|blog|story`)},
 	{"IsNegativeClass", IsNegativeClass, regexp.MustCompile(`(?i)(^| )(hid|hidden|d-none)( |$)|-ad-|banner|combx|comment|com-|contact|footer|gdpr|masthead|meta|outbrain|promo|related|share|shoutbox|sidebar|skyscraper|sponsor|shopping|tags|widget`)},
 }
+
+// nearMisses are common class words outside at least one matcher's keywords:
+// they catch a keyword added to a .re file, which the inputs built from the
+// existing ones miss.
+var nearMisses = strings.Fields(`article-line bynames catalog container date description footer gallery
+	header layout menu navbar navigation news newsfeed overview sidebar summary text toolbar widget autor`) //nolint:misspell // autor is deliberate
 
 // keywordsOf splits a pattern's top-level alternation into literal words.
 func keywordsOf(re *regexp.Regexp) []string {
@@ -40,6 +46,7 @@ func matcherInputs(keywords []string, alphabet string) []string {
 		}
 	}
 	in = append(in, "", " ", "-", "x")
+	in = append(in, nearMisses...)
 	for _, p := range prefixes {
 		in = append(in, p, " "+p, p+" ", " "+p+" ", "x"+p, p+"x", p+"-")
 	}

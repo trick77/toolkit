@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	shtml "html"
-	"io"
-	"log/slog"
 	"math"
 	nurl "net/url"
 	"regexp"
@@ -71,9 +69,6 @@ type parseAttempt struct {
 
 // Parser is the parser that parses the page to get the readable content.
 type Parser struct {
-	// MaxElemsToParse is the max number of nodes supported by this
-	// parser. Default: 0 (no limit)
-	MaxElemsToParse int
 	// NTopCandidates is the number of top candidates to consider when
 	// analysing how tight the competition is among candidates.
 	NTopCandidates int
@@ -82,18 +77,8 @@ type Parser struct {
 	CharThresholds int
 	// ClassesToPreserve are the classes that readability sets itself.
 	ClassesToPreserve []string
-	// KeepClasses specify whether the classes should be stripped or not.
-	KeepClasses bool
 	// TagsToScore is element tags to score by default.
 	TagsToScore []string
-	// The structured logger to write to. The default log is written to io.Discard.
-	Logger *slog.Logger
-	// DisableJSONLD determines if metadata in JSON+LD will be extracted
-	// or not. Default: false.
-	DisableJSONLD bool
-	// AllowedVideoRegex is a regular expression that matches video URLs that should be
-	// allowed to be included in the article content. If undefined, it will use default filter.
-	AllowedVideoRegex *regexp.Regexp
 
 	doc           *html.Node
 	documentURI   *nurl.URL
@@ -107,14 +92,10 @@ type Parser struct {
 // NewParser returns new Parser which set up with default value.
 func NewParser() Parser {
 	return Parser{
-		MaxElemsToParse:   0,
 		NTopCandidates:    5,
 		CharThresholds:    500,
 		ClassesToPreserve: []string{"page"},
-		KeepClasses:       false,
 		TagsToScore:       []string{"section", "h2", "h3", "h4", "h5", "h6", "p", "td", "pre"},
-		// TODO: switch to slog.DiscardHandler with go 1.24
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }
 
@@ -127,9 +108,7 @@ func (ps *Parser) postProcessContent(articleContent *html.Node) {
 	ps.simplifyNestedElements(articleContent)
 
 	// Remove classes.
-	if !ps.KeepClasses {
-		ps.cleanClasses(articleContent)
-	}
+	ps.cleanClasses(articleContent)
 
 	// Remove readability attributes.
 	ps.clearReadabilityAttr(articleContent)
@@ -538,7 +517,6 @@ func (ps *Parser) prepArticle(articleContent *html.Node) {
 			if child.Type == html.ElementNode {
 				matchString := dom.GetAttribute(child, "class") + " " + dom.GetAttribute(child, "id")
 				if len(matchString) > 1 && rxShareElements.MatchString(matchString) && charCount(dom.TextContent(child)) < shareElementThreshold {
-					ps.Logger.Debug("removing share element", slog.Any("node", inspectNode(child)))
 					n.RemoveChild(child)
 				} else {
 					shareCleaner(child)
@@ -740,19 +718,14 @@ func (ps *Parser) getNodeAncestors(node *html.Node, maxDepth int) []*html.Node {
 // element types), find the content that is most likely to be the
 // stuff a user wants to read. Then return it wrapped up in a div.
 func (ps *Parser) grabArticle() *html.Node {
-	passNumber := 0
 	for {
 		doc := dom.Clone(ps.doc, true)
 
 		page := getElementByTagName(doc, "body")
 		// We can't grab an article if we don't have a page!
 		if page == nil {
-			ps.Logger.Error("no body found in document")
 			return nil
 		}
-
-		passNumber++
-		passLogger := ps.Logger.With(slog.Int("pass", passNumber))
 
 		// First, node prepping. Trash nodes that look cruddy (like ones
 		// with the class name "comment", etc), and turn divs into P
@@ -771,7 +744,6 @@ func (ps *Parser) grabArticle() *html.Node {
 			}
 
 			if !ps.isProbablyVisible(node) {
-				passLogger.Debug("removing hidden element", slog.Any("node", inspectNode(node)))
 				node = ps.removeAndGetNext(node)
 				continue
 			}
@@ -780,7 +752,6 @@ func (ps *Parser) grabArticle() *html.Node {
 			// and "role = dialog"
 			if dom.GetAttribute(node, "aria-modal") == "true" &&
 				dom.GetAttribute(node, "role") == "dialog" {
-				passLogger.Debug("removing modal dialog", slog.Any("node", inspectNode(node)))
 				node = ps.removeAndGetNext(node)
 				continue
 			}
@@ -795,7 +766,6 @@ func (ps *Parser) grabArticle() *html.Node {
 					itemprop := dom.GetAttribute(next, "itemprop")
 					if strings.Contains(itemprop, "name") {
 						ps.articleByline = ps.getInnerText(next, false)
-						passLogger.Debug("removing byline", slog.Any("node", inspectNode(node)))
 						node = ps.removeAndGetNext(node)
 						continue grabLoop
 					}
@@ -807,7 +777,6 @@ func (ps *Parser) grabArticle() *html.Node {
 				// tests and the bylines end up different.
 				if nChar := charCount(bylineText); nChar > 0 && nChar < 100 {
 					ps.articleByline = normalizeWhitespace(bylineText)
-					passLogger.Debug("removing byline", slog.Any("node", inspectNode(node)))
 					node = ps.removeAndGetNext(node)
 					continue
 				}
@@ -815,7 +784,6 @@ func (ps *Parser) grabArticle() *html.Node {
 
 			if shouldRemoveTitleHeader && ps.headerDuplicatesTitle(node) {
 				shouldRemoveTitleHeader = false
-				passLogger.Debug("removing heading that duplicates title", slog.String("title", ps.articleTitle), slog.Any("node", inspectNode(node)))
 				node = ps.removeAndGetNext(node)
 				continue
 			}
@@ -828,14 +796,12 @@ func (ps *Parser) grabArticle() *html.Node {
 					!re2go.MaybeItsACandidate(matchString) &&
 					!ps.hasAncestorTag(node, "table", 3, nil) &&
 					!ps.hasAncestorTag(node, "code", 3, nil) {
-					passLogger.Debug("removing unlikely candidate", slog.Any("node", inspectNode(node)))
 					node = ps.removeAndGetNext(node)
 					continue
 				}
 
 				role := dom.GetAttribute(node, "role")
 				if _, include := unlikelyRoles[role]; include {
-					passLogger.Debug("removing content due to role", slog.Any("node", inspectNode(node)))
 					node = ps.removeAndGetNext(node)
 					continue
 				}
@@ -847,7 +813,6 @@ func (ps *Parser) grabArticle() *html.Node {
 			case "div", "section", "header",
 				"h1", "h2", "h3", "h4", "h5", "h6":
 				if ps.isElementWithoutContent(node) {
-					passLogger.Debug("removing element with no content", slog.Any("node", inspectNode(node)))
 					node = ps.removeAndGetNext(node)
 					continue
 				}
@@ -994,7 +959,6 @@ func (ps *Parser) grabArticle() *html.Node {
 		for i := 0; i < len(candidates); i++ {
 			candidate := candidates[i]
 			candidateScore := ps.getContentScore(candidate) * (1 - ps.getLinkDensity(candidate))
-			passLogger.Debug("scored candidate", slog.Float64("score", candidateScore), slog.Any("node", inspectNode(candidate)))
 			ps.setContentScore(candidate, candidateScore)
 		}
 
@@ -1026,7 +990,6 @@ func (ps *Parser) grabArticle() *html.Node {
 			neededToCreateTopCandidate = true
 			// Move everything (not just elements, also text nodes etc.)
 			// into the container so we even include text directly in the body:
-			passLogger.Debug("wrapping body children in a div element")
 			for page.FirstChild != nil {
 				dom.AppendChild(topCandidate, page.FirstChild)
 			}
@@ -1094,7 +1057,6 @@ func (ps *Parser) grabArticle() *html.Node {
 				}
 
 				if parentScore > lastScore {
-					passLogger.Debug("found a better candidate by walking up the tree", slog.Float64("score", parentScore))
 					topCandidate = parentOfTopCandidate
 					break
 				}
@@ -1128,12 +1090,6 @@ func (ps *Parser) grabArticle() *html.Node {
 		topCandidateScore := ps.getContentScore(topCandidate)
 		topCandidateClassName := dom.ClassName(topCandidate)
 
-		passLogger.Info("determined the content container",
-			slog.Float64("score", topCandidateScore),
-			slog.Any("node", inspectNode(topCandidate)),
-			slog.Any("xpath", inspectXPath(topCandidate)),
-		)
-
 		parentOfTopCandidate = topCandidate.Parent
 		siblings := dom.Children(parentOfTopCandidate)
 		for s := range siblings {
@@ -1151,7 +1107,6 @@ func (ps *Parser) grabArticle() *html.Node {
 				}
 
 				if ps.hasContentScore(sibling) && ps.getContentScore(sibling)+contentBonus >= siblingScoreThreshold {
-					ps.Logger.Debug("keeping sibling to content container due to content score", slog.Any("node", inspectNode(sibling)))
 					appendNode = true
 				} else if dom.TagName(sibling) == "p" {
 					linkDensity := ps.getLinkDensity(sibling)
@@ -1160,11 +1115,9 @@ func (ps *Parser) grabArticle() *html.Node {
 					nodeLength := charCount(nodeContent)
 
 					if nodeLength > 80 && linkDensity < 0.25 {
-						ps.Logger.Debug("keeping sibling to content container due to text density", slog.Any("node", inspectNode(sibling)))
 						appendNode = true
 					} else if nodeLength < 80 && nodeLength > 0 && linkDensity == 0 &&
 						rxSentencePeriod.MatchString(nodeContent) {
-						ps.Logger.Debug("keeping sibling to content container due to prose", slog.Any("node", inspectNode(sibling)))
 						appendNode = true
 					}
 				}
@@ -1175,29 +1128,19 @@ func (ps *Parser) grabArticle() *html.Node {
 				// element, like a form or td tag. Turn it into a div
 				// so it doesn't get filtered out later by accident.
 				if indexOf(alterToDivExceptions, dom.TagName(sibling)) == -1 {
-					passLogger.Debug("converting node into a div", slog.Any("node", inspectNode(sibling)))
 					ps.setNodeTag(sibling, "div")
 				}
 
 				dom.AppendChild(articleContent, sibling)
 
-				// TODO:
-				// this line is implemented in Readability.js, however
-				// it doesn't seem to be useful for our port.
-				// siblings = dom.Children(parentOfTopCandidate)
-			} else {
-				ps.Logger.Debug("discarding sibling to content container", slog.Any("node", inspectNode(sibling)))
+				// Readability.js re-reads the siblings here; it doesn't seem
+				// to be useful for our port.
 			}
 		}
 
-		// Inject passLogger attributes into all logging for the duration of prepArticle. This
-		// implementation isn't thread-safe, so a temporary override should be fine.
-		oldLogger := ps.Logger
-		ps.Logger = passLogger
 		// So we have all of the content that we need. Now we clean
 		// it up for presentation.
 		ps.prepArticle(articleContent)
-		ps.Logger = oldLogger
 
 		if neededToCreateTopCandidate {
 			// We already created a fake div thing, and there wouldn't
@@ -1207,11 +1150,8 @@ func (ps *Parser) grabArticle() *html.Node {
 			// names here. No need to append because that already
 			// happened anyway.
 			//
-			// By the way, this line is different with Readability.js.
-			// In Readability.js, when using `appendChild`, the node is
-			// still referenced. Meanwhile here, our `appendChild` will
-			// clone the node, put it in the new place, then delete
-			// the original.
+			// Unlike Readability.js, this sets them on the first child, not
+			// on topCandidate.
 			firstChild := dom.FirstElementChild(articleContent)
 			if firstChild != nil && dom.TagName(firstChild) == "div" {
 				dom.SetAttribute(firstChild, "id", "readability-page-1")
@@ -1237,7 +1177,6 @@ func (ps *Parser) grabArticle() *html.Node {
 		// finding the -right- content.
 		textLength, _ := countCharsAndCommas(articleContent)
 		if textLength < ps.CharThresholds {
-			passLogger.Info("parsed article length is too short", slog.Int("textLength", textLength))
 			parseSuccessful = false
 
 			ps.attempts = append(ps.attempts, parseAttempt{
@@ -1246,13 +1185,10 @@ func (ps *Parser) grabArticle() *html.Node {
 			})
 
 			if ps.flags.stripUnlikelys {
-				passLogger.Info("attempting another pass with stripUnlikelys disabled")
 				ps.flags.stripUnlikelys = false
 			} else if ps.flags.useWeightClasses {
-				passLogger.Info("attempting another pass with weight classes disabled")
 				ps.flags.useWeightClasses = false
 			} else if ps.flags.cleanConditionally {
-				passLogger.Info("attempting another pass with cleanConditionally disabled")
 				ps.flags.cleanConditionally = false
 			} else {
 				// No luck after removing flags, just return the
@@ -1261,7 +1197,6 @@ func (ps *Parser) grabArticle() *html.Node {
 					return ps.attempts[i].textLength > ps.attempts[j].textLength
 				})
 
-				passLogger.Info("using results of the attempt that yielded the longest text", slog.Int("textLength", ps.attempts[0].textLength))
 				// But first check if we actually have something
 				if ps.attempts[0].textLength == 0 {
 					return nil
@@ -1296,7 +1231,6 @@ func (ps *Parser) getJSONLD() map[string]string {
 		var parsedContent any
 		err := json.Unmarshal([]byte(content), &parsedContent)
 		if err != nil {
-			ps.Logger.Warn("error decoding JSON-LD", slog.Any("err", err))
 			return
 		}
 
@@ -1315,7 +1249,6 @@ func (ps *Parser) getJSONLD() map[string]string {
 			parsed = pc
 		}
 		if parsed == nil {
-			ps.Logger.Warn("unsupported JSON-LD structure")
 			return
 		}
 
@@ -1502,10 +1435,6 @@ func (ps *Parser) getArticleMetadata(jsonLd map[string]string) map[string]string
 	metadataPublishedTime := strOr(
 		jsonLd["datePublished"],
 		values["article:published_time"],
-		values["dcterms.available"],
-		values["dcterms.created"],
-		values["dcterms.issued"],
-		values["weibo:article:create_at"],
 		values["parsely-pub-date"],
 	)
 
@@ -1913,26 +1842,20 @@ func (ps *Parser) clean(node *html.Node, tag string) {
 	})
 }
 
-// isVideoEmbed returns true if the element looks like a video embed with respect to the
-// AllowedVideoRegex property.
+// isVideoEmbed returns true if the element looks like a video embed (rxVideos).
 func (ps *Parser) isVideoEmbed(embed *html.Node) bool {
 	if embed.Data != "object" && embed.Data != "embed" && embed.Data != "iframe" {
 		return false
 	}
 
-	rxVideoVilter := ps.AllowedVideoRegex
-	if rxVideoVilter == nil {
-		rxVideoVilter = rxVideos
-	}
-
 	for _, attr := range embed.Attr {
-		if rxVideoVilter.MatchString(attr.Val) {
+		if rxVideos.MatchString(attr.Val) {
 			return true
 		}
 	}
 
 	// For embed with <object> tag, check inner HTML as well.
-	if embed.Data == "object" && rxVideoVilter.MatchString(dom.InnerHTML(embed)) {
+	if embed.Data == "object" && rxVideos.MatchString(dom.InnerHTML(embed)) {
 		return true
 	}
 
@@ -2160,8 +2083,6 @@ func (ps *Parser) cleanConditionally(element *html.Node, tag string) {
 	// without effecting the traversal.
 	// TODO: Consider taking into account original contentScore here.
 	ps.removeNodes(dom.GetElementsByTagName(element, tag), func(node *html.Node) bool {
-		logger := ps.Logger.With(slog.Any("cleanConditionally", inspectNode(node)))
-
 		// First check if this node IS data table, in which case don't remove it.
 		if tag == "table" && ps.isReadabilityDataTable(node) {
 			return false
@@ -2180,7 +2101,6 @@ func (ps *Parser) cleanConditionally(element *html.Node, tag string) {
 		var contentScore int
 		weight := ps.getClassWeight(node)
 		if weight+contentScore < 0 {
-			logger.Debug("low class weight score", slog.Int("weight", weight))
 			return true
 		}
 
@@ -2314,28 +2234,28 @@ func (ps *Parser) cleanConditionally(element *html.Node, tag string) {
 
 			haveToRemove := false
 			if imgCount > 1 && float64(pCount)/float64(imgCount) < 0.5 && !ps.hasAncestorTag(node, "figure", 3, nil) {
-				logger.Debug("bad p to img ratio", slog.Int("p", pCount), slog.Int("img", imgCount))
+				// bad p to img ratio
 				haveToRemove = true
 			} else if !isList && (liCount+liCountOffset) > pCount {
-				logger.Debug("too many li's outside of a list", slog.Int("li", liCount), slog.Int("p", pCount))
+				// too many li's outside of a list
 				haveToRemove = true
 			} else if float64(inputCount) > math.Floor(float64(pCount)/3) {
-				logger.Debug("too many inputs per p", slog.Int("input", inputCount), slog.Int("p", pCount))
+				// too many inputs per p
 				haveToRemove = true
 			} else if !isList && headingDensity < 0.9 && chars.Total < 25 && (imgCount == 0 || imgCount > 2) && linkDensity > 0 && !ps.hasAncestorTag(node, "figure", 3, nil) {
-				logger.Debug("suspiciously short", slog.Float64("headingDensity", headingDensity), slog.Int("img", imgCount), slog.Float64("linkDensity", linkDensity))
+				// suspiciously short
 				haveToRemove = true
 			} else if !isList && weight < 25 && linkDensity > 0.2 {
-				logger.Debug("low weight and a little linky", slog.Float64("linkDensity", linkDensity), slog.Int("weight", weight))
+				// low weight and a little linky
 				haveToRemove = true
 			} else if weight >= 25 && linkDensity > 0.5 {
-				logger.Debug("high weight and mostly links", slog.Float64("linkDensity", linkDensity), slog.Int("weight", weight))
+				// high weight and mostly links
 				haveToRemove = true
 			} else if (embedCount == 1 && chars.Total < 75) || embedCount > 1 {
-				logger.Debug("suspicious embed", slog.Int("embed", embedCount), slog.Int("chars.Total", chars.Total))
+				// suspicious embed
 				haveToRemove = true
 			} else if imgCount == 0 && textDensity == 0 {
-				logger.Debug("no useful content")
+				// no useful content
 				haveToRemove = true
 			}
 
@@ -2365,11 +2285,7 @@ func (ps *Parser) cleanConditionally(element *html.Node, tag string) {
 func (ps *Parser) cleanHeaders(e *html.Node) {
 	headingNodes := ps.getAllNodesWithTag(e, "h1", "h2")
 	ps.removeNodes(headingNodes, func(node *html.Node) bool {
-		if weight := ps.getClassWeight(node); weight < 0 {
-			ps.Logger.Debug("removing heading with low class weight score", slog.Any("node", inspectNode(node)), slog.Int("weight", weight))
-			return true
-		}
-		return false
+		return ps.getClassWeight(node) < 0
 	})
 }
 
@@ -2500,25 +2416,3 @@ func getElementByTagName(parent *html.Node, tagName string) *html.Node {
 	}
 	return finder(parent)
 }
-
-// UNUSED CODES
-// Codes below these points are defined in original Readability.js but not used,
-// so here we commented it out so it can be used later if necessary.
-
-// var (
-// 	rxExtraneous   = regexp.MustCompile(`(?i)print|archive|comment|discuss|e[\-]?mail|share|reply|all|login|sign|single|utility`)
-// 	rxReplaceFonts = regexp.MustCompile(`(?i)<(/?)font[^>]*>`)
-// 	rxNextLink     = regexp.MustCompile(`(?i)(next|weiter|continue|>([^\|]|$)|»([^\|]|$))`)
-// 	rxPrevLink     = regexp.MustCompile(`(?i)(prev|earl|old|new|<|«)`)
-// )
-
-// // findNode iterates over a NodeList and return the first node that passes
-// // the supplied test function.
-// func (ps *Parser) findNode(nodeList []*html.Node, fn func(*html.Node) bool) *html.Node {
-// 	for i := 0; i < len(nodeList); i++ {
-// 		if fn(nodeList[i]) {
-// 			return nodeList[i]
-// 		}
-// 	}
-// 	return nil
-// }

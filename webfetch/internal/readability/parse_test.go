@@ -3,6 +3,8 @@ package readability
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
 func TestParseNormalizesText(t *testing.T) {
@@ -16,7 +18,12 @@ func TestParseNormalizesText(t *testing.T) {
 	page := "<html><head><title>Caf" + nfdE + " au lait</title></head><body><article><p>" +
 		strings.Repeat("Le caf"+nfdE+" a rouvert apr"+nfdE+"s des mois de tra"+shy+"vaux. ", 20) +
 		"</p></article></body></html>"
-	a, err := FromReader(strings.NewReader(page), nil)
+	doc, err := html.Parse(NormalizeText(strings.NewReader(page)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := NewParser()
+	a, err := ps.ParseAndMutate(doc, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +34,8 @@ func TestParseNormalizesText(t *testing.T) {
 	if err := a.RenderHTML(&b); err != nil {
 		t.Fatal(err)
 	}
-	if html := b.String(); strings.Contains(html, shy) || strings.Contains(html, acut) || !strings.Contains(html, "travaux") {
-		t.Errorf("content not normalized: %q", html[:min(len(html), 120)])
+	if out := b.String(); strings.Contains(out, shy) || strings.Contains(out, acut) || !strings.Contains(out, "travaux") {
+		t.Errorf("content not normalized: %q", out[:min(len(out), 120)])
 	}
 	if err := (Article{}).RenderHTML(&b); err == nil {
 		t.Error("RenderHTML on nil Node: want error")

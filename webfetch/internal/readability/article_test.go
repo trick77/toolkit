@@ -104,7 +104,7 @@ var timeCases = []struct{ in, want string }{
 func TestParseTimeHostZone(t *testing.T) {
 	saved := time.Local
 	t.Cleanup(func() { time.Local = saved })
-	for _, name := range []string{"America/Denver", "America/Los_Angeles", "Europe/Zurich", "Asia/Kolkata"} {
+	for _, name := range []string{"UTC", "America/Denver", "America/Los_Angeles", "Europe/Zurich", "Asia/Kolkata"} {
 		loc, err := time.LoadLocation(name)
 		if err != nil {
 			t.Fatalf("load %s: %v", name, err)
@@ -122,18 +122,6 @@ func TestParseTimeHostZone(t *testing.T) {
 	}
 }
 
-func TestParseTime(t *testing.T) {
-	for _, c := range timeCases {
-		got := ""
-		if tm, err := parseTime(c.in); err == nil {
-			got = tm.Format(time.RFC3339Nano)
-		}
-		if got != c.want {
-			t.Errorf("parseTime(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
 func TestParseTimeUnix(t *testing.T) {
 	cases := map[string]string{
 		"1700000000":          "2023-11-14T22:13:20Z",
@@ -147,7 +135,7 @@ func TestParseTimeUnix(t *testing.T) {
 			t.Errorf("parseTime(%q) = %v, %v; want %s", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"170000000", "+1700000000", "-170000000"} {
+	for _, in := range []string{"170000000", "+1700000000", "+170000000", "-170000000"} {
 		if _, err := parseTime(in); err == nil {
 			t.Errorf("parseTime(%q): want error", in)
 		}
