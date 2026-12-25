@@ -10,19 +10,16 @@ type wrapped struct{ next http.RoundTripper }
 
 func (w wrapped) RoundTrip(r *http.Request) (*http.Response, error) { return w.next.RoundTrip(r) }
 
-// Not parallel: both tests read http.DefaultTransport, one swaps it.
+// Not parallel: both tests swap http.DefaultTransport.
 
 func TestCloneOfStdlibDefault(t *testing.T) {
-	def, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		t.Skip("DefaultTransport already wrapped in this process")
-	}
-	tr := Clone()
-	if tr == def {
-		t.Fatal("Clone returned DefaultTransport itself, not a copy")
-	}
-	if tr.TLSHandshakeTimeout != def.TLSHandshakeTimeout || tr.MaxIdleConns != def.MaxIdleConns || tr.Proxy == nil {
-		t.Fatalf("clone lost the default settings: %+v", tr)
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+	def := &http.Transport{MaxIdleConns: 7} // not the fallback's 100
+	http.DefaultTransport = def
+
+	if tr := Clone(); tr == def || tr.MaxIdleConns != 7 {
+		t.Fatalf("got %+v, want a copy of DefaultTransport", tr)
 	}
 }
 

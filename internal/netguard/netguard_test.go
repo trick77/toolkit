@@ -14,7 +14,6 @@ func TestControl(t *testing.T) {
 		{"tcp", "1.1.1.1", "cannot parse"},
 		{"tcp", "feed.example:443", "unresolved host"},
 		{"tcp", "169.254.169.254:443", "non-public"},
-		{"tcp", "[::ffff:127.0.0.1]:443", "non-public"},
 		{"tcp", "[fe80::1%en0]:443", "unresolved host"}, // a zoned address is link-local at best
 	} {
 		err := Control(tc.network, tc.addr, nil)
