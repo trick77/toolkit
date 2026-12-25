@@ -124,7 +124,9 @@ as read, a truncated stream included — to one `.http` file per call. Hand it t
 bounds, and a failure says which one fired. Completion is asserted by `[DONE]` or
 `finish_reason`, never inferred from a clean EOF — a connection dropping mid-answer
 looks exactly like a finished one. An `error` frame arriving inside a `200` stream
-is surfaced rather than read as an empty answer.
+is surfaced rather than read as an empty answer, and a frame of the answer that does
+not decode ends in `ErrMalformedResponse` beside the partial result, never in a
+clean answer with a hole.
 
 **Can present as opencode.** Some endpoints are sold as one client's backend and
 treat a neutral `User-Agent` as a bot. A provider marked `emulate_opencode` in

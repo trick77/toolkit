@@ -280,7 +280,9 @@ func (s *Stream) Event() StreamEvent {
 // A failure names the bound that gave up — "stream idle for 1m30s", "exceeded the
 // 15m0s call cap" — rather than surfacing a bare context error, and a stream that
 // ended without [DONE] or a finish_reason is an error rather than a short answer: a
-// dropped connection looks exactly like a finished one otherwise.
+// dropped connection looks exactly like a finished one otherwise. So is a stream
+// that lost a frame of the answer to a shape this package cannot decode, even
+// after an EventFinish.
 func (s *Stream) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

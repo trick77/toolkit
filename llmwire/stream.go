@@ -25,8 +25,13 @@ import (
 //     "data:{...}" and "data: {...}", and matching only the spaced form makes
 //     every event from an endpoint that omits it fall through as a non-data
 //     line — silently, with no error anywhere.
-//   - A malformed data line is skipped, not fatal. One unparseable keepalive
-//     must not discard an answer that otherwise completed.
+//   - A data line that is not a JSON object is skipped, not fatal. One
+//     unparseable keepalive must not discard an answer that otherwise completed.
+//   - A JSON frame whose choices do not decode is LOST, not skipped: it held
+//     part of the answer. The scan goes on (usage arrives last) and the stream
+//     ends in ErrMalformedResponse beside the partial result. Messages does the
+//     same for its block and message_delta frames; Responses need not, its
+//     completed event carries the whole answer.
 //   - Completion is ASSERTED, never inferred. Only "[DONE]" or a finish_reason
 //     ends a stream cleanly. A connection dropped mid-answer ends the scan
 //     exactly as a finished one does — cleanly, with no read error — so
@@ -320,6 +325,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	// ends the scan but not the assembly: what arrived before it is still
 	// returned beside it, since Collect promises the paid-for partial.
 	var frameErr error
+	var lost lostFrames
 
 	// Non-data lines never reach the loop: deliberately no guard.arm for
 	// them. See the doc comment.
@@ -342,7 +348,11 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-			continue
+			raw := decodeRawFrame(payload)
+			if jsonPresent(raw.Choices) {
+				lost.add(err)
+			}
+			chunk = streamChunk{Usage: raw.Usage, Error: raw.Error}
 		}
 
 		if jsonPresent(chunk.Error) {
@@ -420,6 +430,8 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		endErr = frameErr
 	case lines.err() != nil:
 		endErr = lines.err()
+	case lost.n > 0:
+		endErr = lost.err(&res)
 	case !res.Done && res.FinishReason == "":
 		endErr = endedWithout(&res, "finish_reason or "+doneMarker)
 	}
@@ -532,6 +544,50 @@ func widenForTools(idle *time.Duration, bounds streamBounds, guard *stallGuard) 
 func endedWithout(res *StreamResult, what string) error {
 	return fmt.Errorf("llmwire: %w: stream ended after %d events (%d chars) without %s",
 		ErrMalformedResponse, res.Events, res.Chars, what)
+}
+
+// rawFrame is what still counts of a frame whose typed decode failed. Decoded
+// afresh: the struct json.Unmarshal leaves behind a type mismatch is not
+// promised to be complete. No field has a type to clash with.
+type rawFrame struct {
+	Type    any             `json:"type"`
+	Choices json.RawMessage `json:"choices"`
+	Message json.RawMessage `json:"message"`
+	Usage   json.RawMessage `json:"usage"`
+	Error   json.RawMessage `json:"error"`
+}
+
+// decodeRawFrame is the zero rawFrame for a payload that is no JSON object.
+func decodeRawFrame(payload string) (f rawFrame) {
+	_ = json.Unmarshal([]byte(payload), &f)
+	return f
+}
+
+// lostFrames counts the frames that took part of the answer with them. The
+// scan goes on after one, since usage arrives last; the error comes at the end.
+type lostFrames struct {
+	n     int
+	first string
+}
+
+// add records a frame by its decode error, as field path and JSON kind only:
+// the error itself can quote a number out of the answer.
+func (l *lostFrames) add(err error) {
+	l.n++
+	if l.n > 1 {
+		return
+	}
+	l.first = "unknown field"
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) {
+		kind, _, _ := strings.Cut(te.Value, " ")
+		l.first = te.Field + " is " + kind
+	}
+}
+
+func (l *lostFrames) err(res *StreamResult) error {
+	return fmt.Errorf("llmwire: %w: %d of %d stream frames did not decode, first: %s",
+		ErrMalformedResponse, l.n, res.Events, l.first)
 }
 
 // frameMeter records the silences between `data:` frames, shared by all three

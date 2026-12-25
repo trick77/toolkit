@@ -684,6 +684,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		stopReason string
 		completed  bool
 		frameErr   error
+		lost       lostFrames
 		a          assembler
 	)
 
@@ -695,15 +696,25 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			break
 		}
 		var ev messagesEvent
-		parsed := json.Unmarshal([]byte(payload), &ev) == nil
-		if parsed && ev.Type == "ping" {
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			raw := decodeRawFrame(payload)
+			ev = messagesEvent{Message: raw.Message, Usage: raw.Usage, Error: raw.Error}
+			ev.Type, _ = raw.Type.(string)
+			// Only these carry the answer. Vendors add event types, and a new
+			// one may reuse a field name with another shape.
+			switch ev.Type {
+			case "content_block_start", "content_block_delta", "message_delta":
+				lost.add(err)
+				if jsonPresent(ev.Error) {
+					ev.Type = "" // read below as the untyped error frame
+				}
+			}
+		}
+		if ev.Type == "ping" {
 			continue
 		}
 		meter.frame(&res)
 		guard.arm(idle)
-		if !parsed {
-			continue
-		}
 
 		switch ev.Type {
 		case "message_start":
@@ -811,20 +822,26 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		res.Usage = usage.usage(usageRaw)
 	}
 
+	if completed {
+		res.FinishReason = messagesFinish(stopReason, len(t.calls))
+	}
+
 	switch {
 	case frameErr != nil:
 		return res, frameErr
+	case !completed && lines.err() != nil:
+		return res, lines.err()
+	case lost.n > 0:
+		// Before checkAnswered: what it would miss may be what was lost.
+		return res, lost.err(&res)
 	case completed:
 		res.ResponseItems = t.items
-		res.FinishReason = messagesFinish(stopReason, len(t.calls))
 		t.finish = res.FinishReason
 		if err := checkAnswered(redact, t, nil); err != nil {
 			return res, err
 		}
 		emit(streamEvent{kind: evFinish, finishReason: res.FinishReason})
 		return res, nil
-	case lines.err() != nil:
-		return res, lines.err()
 	default:
 		return res, endedWithout(&res, "message_stop")
 	}
