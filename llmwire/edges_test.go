@@ -199,6 +199,9 @@ func TestLostPart_WholeReplies(t *testing.T) {
 			ErrMalformedResponse, "content.0.id is number"},
 		"messages: unreadable, two lost": {parseMessagesResponseWith, messages("end_turn", `"SECRET"`, text, `{"type":424242}`),
 			ErrMalformedResponse, "2 of 3 content blocks did not decode, first: content.0 is string"},
+		// The clash that lost the block is named, not the one that did not matter.
+		"messages: two clashes": {parseMessagesResponseWith, messages("end_turn", text, `{"id":7,"type":"text","text":["SECRET"]}`),
+			ErrMalformedResponse, "content.1.text is array"},
 		"messages: no type": {parseMessagesResponseWith, messages("end_turn", text, noType),
 			ErrMalformedResponse, "content.1 has no type"},
 		// The checks a loss goes ahead of, and the one it does not.
@@ -252,26 +255,85 @@ func TestReadResponsesStream_LostItemInCompleted(t *testing.T) {
 }
 
 // A block or item that is skipped is missing from the replay, and the rest must
-// not go back as if it were the whole turn.
-func TestReplay_SkippedItemDropsTheItems(t *testing.T) {
-	// null and {} hold nothing; a vendor's type is not ours to read.
-	for _, block := range []string{`{"type":"vendor_block","id":7}`, `null`, `{ }`} {
+// not go back as if it were the whole turn, unless what was skipped held
+// nothing.
+func TestReplay_SkippedItems(t *testing.T) {
+	const thinking = `{"type":"thinking","thinking":"x","signature":"s"}`
+	for block, items := range map[string]int{
+		`{"type":"vendor_block","id":7}`: 0, // not ours to read
+		`null`:                           2,
+		`{ }`:                            2,
+	} {
 		m, err := parseMessagesResponseWith(Redact, json.RawMessage(
-			`{"content":[`+block+`,{"type":"tool_use","id":"t","name":"f","input":{}}],"stop_reason":"tool_use"}`))
-		if err != nil || m.ResponseItems != nil || len(m.ToolCalls) != 1 {
-			t.Errorf("messages %s: %+v, err %v", block, m, err)
+			`{"content":[`+thinking+`,`+block+`,{"type":"tool_use","id":"t","name":"f","input":{}}],"stop_reason":"tool_use"}`))
+		if err != nil || len(m.ResponseItems) != items || len(m.ToolCalls) != 1 {
+			t.Errorf("messages %s: items %s, calls %v, err %v", block, m.ResponseItems, m.ToolCalls, err)
 		}
 	}
-	for item, replays := range map[string]bool{
-		`{"type":"reasoning","id":7}`:       false, // the answer beside it is whole
-		`null`:                              false,
-		`{ }`:                               false,
-		`{"type":"web_search_call","id":7}`: true, // left out of a replay whole or not
+	const reasoning = `{"type":"reasoning","id":"rs","encrypted_content":"x"}`
+	for item, items := range map[string]int{
+		`{"type":"reasoning","id":7}`: 0, // the answer beside it is whole
+		`null`:                        2,
+		`{ }`:                         2,
+		// Never replayed, whole or not.
+		`{"type":"web_search_call","id":7}`: 2,
+		// The clash is in a field the replay does not read.
+		`{"type":"reasoning","id":"r2","encrypted_content":"y","content":"z"}`: 3,
 	} {
 		r, err := parseResponsesResponseWith(Redact, json.RawMessage(
-			`{"status":"completed","output":[`+item+`,{"type":"function_call","id":"fc","call_id":"c","name":"f","arguments":"{}"}]}`))
-		if err != nil || (r.ResponseItems != nil) != replays || len(r.ToolCalls) != 1 {
+			`{"status":"completed","output":[`+reasoning+`,`+item+`,{"type":"function_call","id":"fc","call_id":"c","name":"f","arguments":"{}"}]}`))
+		if err != nil || len(r.ResponseItems) != items || len(r.ToolCalls) != 1 {
 			t.Errorf("responses %s: items %s, calls %v, err %v", item, r.ResponseItems, r.ToolCalls, err)
+			continue
+		}
+		if items > 0 && !strings.Contains(string(r.ResponseItems[0]), `"encrypted_content":"x"`) {
+			t.Errorf("responses %s: first item %s, want the reasoning", item, r.ResponseItems[0])
+		}
+	}
+}
+
+// A clash in a field the part's type does not use costs nothing: the part is
+// read from the fields it does use, and replayed from them.
+func TestForeignFieldClash_WholeReplies(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block, content, reasoning, args string
+		item                            string
+	}{
+		"text":              {`{"type":"text","text":"b","data":{"x":1}}`, "b", "", "", `{"text":"b","type":"text"}`},
+		"key case":          {`{"type":"text","Text":"b","data":{"x":1}}`, "b", "", "", `{"text":"b","type":"text"}`},
+		"thinking":          {`{"type":"thinking","thinking":"t","signature":"s","id":7}`, "", "t", "", `{"signature":"s","thinking":"t","type":"thinking"}`},
+		"redacted_thinking": {`{"type":"redacted_thinking","data":"d","text":7}`, "", "", "", `{"data":"d","type":"redacted_thinking"}`},
+		"tool_use":          {`{"type":"tool_use","id":"t","name":"f","input":{"q":"<a>"},"text":7}`, "", "", `{"q":"<a>"}`, `{"id":"t","input":{"q":"\u003ca\u003e"},"name":"f","type":"tool_use"}`},
+	} {
+		m, err := parseMessagesResponseWith(Redact, json.RawMessage(
+			`{"content":[`+tc.block+`,{"type":"text","text":"."}],"stop_reason":"max_tokens"}`))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		args := ""
+		if len(m.ToolCalls) == 1 {
+			args = m.ToolCalls[0].Arguments
+		}
+		if m.Content != tc.content+"." || m.Reasoning != tc.reasoning || args != tc.args ||
+			len(m.ResponseItems) != 2 || string(m.ResponseItems[0]) != tc.item {
+			t.Errorf("%s: %+v, items %s", name, m, m.ResponseItems)
+		}
+	}
+
+	const msg = `{"type":"message","id":7,"content":[{"type":"output_text","text":"b"}]}`
+	for call, items := range map[string]int{
+		`{"type":"function_call","id":"fc","call_id":"c","name":"f","arguments":"{}","content":"x"}`: 2,
+		// The id is for the replay alone.
+		`{"type":"function_call","id":7,"call_id":"c","name":"f","arguments":"{}"}`: 0,
+	} {
+		r, err := parseResponsesResponseWith(Redact, json.RawMessage(`{"status":"completed","output":[`+msg+`,`+call+`]}`))
+		if err != nil || r.Content != "b" || len(r.ToolCalls) != 1 || r.ToolCalls[0].ID != "c" || r.ToolCalls[0].Arguments != "{}" {
+			t.Errorf("responses %s: %+v, err %v", call, r, err)
+			continue
+		}
+		if len(r.ResponseItems) != items || (items > 0 && !strings.Contains(string(r.ResponseItems[1]), `"id":"fc"`)) {
+			t.Errorf("responses %s: items %s, want %d", call, r.ResponseItems, items)
 		}
 	}
 }

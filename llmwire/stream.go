@@ -576,6 +576,48 @@ func decodeRawFrame(payload string) (f rawFrame) {
 	return f
 }
 
+// partFields lists, per type of block or item, the fields this package reads.
+// A type in it is part of the answer, as is "", a part that does not say what
+// it is; any other is a vendor's own.
+type partFields map[string][]string
+
+// holds says whether an unreadable part took some of the answer with it.
+func (p partFields) holds(raw json.RawMessage) bool {
+	_, ok := p[rawType(raw)]
+	return ok
+}
+
+// emptyPart is an absent part, null or {}: nothing to lose, nothing to replay.
+func emptyPart(raw json.RawMessage) bool { return compactJSON(raw) == "{}" }
+
+// decodePart decodes a block or item. The wire structs span every type, so a
+// clash may sit in a field this one does not use: then only the fields it does
+// use are decoded, one by one, and the error is theirs.
+func decodePart[T any](raw json.RawMessage, table partFields) (T, error) {
+	var part T
+	err := json.Unmarshal(raw, &part)
+	fields := table[rawType(raw)]
+	if err == nil || len(fields) == 0 {
+		return part, err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return part, err
+	}
+	var own T
+	for _, f := range append([]string{"type"}, fields...) {
+		for k, v := range all {
+			if !strings.EqualFold(k, f) { // as encoding/json matches
+				continue
+			}
+			if err := json.Unmarshal(fmt.Appendf(nil, `{%q:%s}`, f, v), &own); err != nil {
+				return own, err
+			}
+		}
+	}
+	return own, nil
+}
+
 // lostParts counts the parts of a reply that took some of the answer with them:
 // a stream's frames, a whole reply's blocks or items. Reading goes on after
 // one, since a stream's usage arrives last; the error comes at the end.

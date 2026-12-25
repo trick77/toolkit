@@ -389,16 +389,16 @@ func decodeMessage(redact redactor, raw json.RawMessage) (turn, error) {
 	var b assembler
 	var lost lostParts
 	for i, rawBlock := range w.Content {
-		var blk wireBlock
-		if err := json.Unmarshal(rawBlock, &blk); err != nil || blk.Type == "" {
+		blk, err := decodePart[wireBlock](rawBlock, blockFields)
+		switch {
+		case err == nil && blk.Type != "":
+			b.block(blk, rawBlock)
+		case emptyPart(rawBlock):
+		case blockFields.holds(rawBlock):
+			lost.add(fmt.Sprintf("content.%d", i), err)
+		default:
 			b.unreplayable = true
-			// null and {} hold nothing to lose.
-			if compactJSON(rawBlock) != "{}" && answerBlock(rawBlock) {
-				lost.add(fmt.Sprintf("content.%d", i), err)
-			}
-			continue
 		}
-		b.block(blk, rawBlock)
 	}
 	b.into(&t)
 	t.finish = messagesFinish(w.StopReason, len(t.calls))
@@ -410,15 +410,13 @@ func decodeMessage(redact redactor, raw json.RawMessage) (turn, error) {
 	return t, err
 }
 
-// answerBlock says whether an unreadable content block took part of the answer
-// with it: one of the types this package reads, or one that does not say what
-// it is. A vendor's own type is skipped.
-func answerBlock(raw json.RawMessage) bool {
-	switch rawType(raw) {
-	case "", "text", "thinking", "redacted_thinking", "tool_use":
-		return true
-	}
-	return false
+// blockFields is what assembler.block reads of each type.
+var blockFields = partFields{
+	"":                  nil,
+	"text":              {"text"},
+	"thinking":          {"thinking", "signature"},
+	"redacted_thinking": {"data"},
+	"tool_use":          {"id", "name", "input"},
 }
 
 // assembler builds a turn's text, reasoning, calls and replay blocks from its
@@ -427,8 +425,8 @@ type assembler struct {
 	content, reasoning strings.Builder
 	calls              []ToolCall
 	items              []json.RawMessage
-	// unreplayable is set by a block that cannot go back, one that does not
-	// decode included: the rest must not go back as if it were the whole turn.
+	// unreplayable is set by a block that cannot go back, a vendor's that does
+	// not decode included: the rest must not go back as if it were the whole turn.
 	unreplayable bool
 	// answered is set by any block that is not thinking: a turn of thinking
 	// alone (a reply cut at max_tokens mid-think) has nothing to replay.
@@ -689,10 +687,17 @@ func carriesAnswer(eventType string, delta json.RawMessage) bool {
 	case "content_block_start", "message_delta":
 		return true
 	case "content_block_delta":
-		switch rawType(delta) {
-		case "", "text_delta", "thinking_delta", "signature_delta", "input_json_delta":
-			return true
-		}
+		typ := rawType(delta)
+		return typ == "" || answerDelta(typ)
+	}
+	return false
+}
+
+// answerDelta says whether this package reads deltas of the type.
+func answerDelta(typ string) bool {
+	switch typ {
+	case "text_delta", "thinking_delta", "signature_delta", "input_json_delta":
+		return true
 	}
 	return false
 }
@@ -714,8 +719,11 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 	emit := emitter(sink)
 	var (
 		blocks = map[int]*streamBlock{}
-		calls  int
-		usage  wireMessagesUsage
+		// empty is the blocks whose start held nothing: a loss only once a
+		// delta comes for one.
+		empty = map[int]bool{}
+		calls int
+		usage wireMessagesUsage
 		// usageRaw is the last usage object as sent, kept as Raw: the merged
 		// lanes are the accounting, the endpoint's own object the evidence.
 		usageRaw   json.RawMessage
@@ -767,15 +775,19 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 				}
 			}
 		case "content_block_start":
-			sb := &streamBlock{}
-			if err := json.Unmarshal(ev.ContentBlock, &sb.blk); err != nil || sb.blk.Type == "" {
-				a.unreplayable = true
-				// Even null or {}: its deltas may follow, for a block nobody named.
-				if answerBlock(ev.ContentBlock) {
+			blk, err := decodePart[wireBlock](ev.ContentBlock, blockFields)
+			if err != nil || blk.Type == "" {
+				switch {
+				case emptyPart(ev.ContentBlock):
+					empty[ev.Index] = true
+				case blockFields.holds(ev.ContentBlock):
 					lost.add("content_block", err)
+				default:
+					a.unreplayable = true
 				}
 				continue
 			}
+			sb := &streamBlock{blk: blk}
 			blocks[ev.Index] = sb
 			if sb.blk.Type != "tool_use" {
 				continue
@@ -789,6 +801,10 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		case "content_block_delta":
 			sb, ok := blocks[ev.Index]
 			if !ok {
+				if empty[ev.Index] && answerDelta(ev.Delta.Type) {
+					delete(empty, ev.Index) // one loss per block
+					lost.add("content_block", nil)
+				}
 				continue
 			}
 			switch ev.Delta.Type {
