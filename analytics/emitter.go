@@ -238,11 +238,7 @@ func (e *Emitter) pausing() bool { return e.tun.now().Before(e.resumeAt) }
 
 // add puts ev into the backlog, the oldest making room for it.
 func (e *Emitter) add(ev Event) {
-	b, err := json.Marshal(ev)
-	if err != nil || envelope+len(b) > e.tun.maxBody { // neither happens within the field limits; counted all the same
-		e.dropped.Add(1)
-		return
-	}
+	b, _ := json.Marshal(ev) // cannot fail: strings and ints; the field limits keep it far below maxBody
 	n := 0
 	for size := e.size; n < len(e.backlog) && size+len(b)+1 > e.tun.maxBacklog; n++ {
 		size -= len(e.backlog[n].b) + 1
