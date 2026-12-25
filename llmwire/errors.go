@@ -54,10 +54,11 @@ var (
 
 	// ErrMalformedResponse is a 2xx whose body could not be read as an answer
 	// — an HTML error page from a proxy, a stream that ended without
-	// finish_reason or [DONE], a stream that finished but had a frame of the
-	// answer that did not decode. The wrapped error carries the decoder's own
-	// complaint and, for a body, a redacted and bounded slice of it; for a
-	// lost frame the field and its JSON kind only.
+	// finish_reason or [DONE], a reply that finished but had a part of the
+	// answer (a stream's frame, a content block, an output item) that did not
+	// decode. The wrapped error carries the decoder's own complaint and, for a
+	// body, a redacted and bounded slice of it; for a lost part the field and
+	// its JSON kind only.
 	ErrMalformedResponse = errors.New("malformed response")
 	// ErrResponseShape is a 2xx that decoded but does not answer the request:
 	// no choices and no error object, the wrong number of embeddings, an

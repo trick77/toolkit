@@ -400,11 +400,19 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	// an item that did not decode, unless its type is one this package leaves
 	// out anyway.
 	unreplayable := false
-	for _, rawItem := range w.Output {
+	var lost lostParts
+	for i, rawItem := range w.Output {
 		var it wireOutputItem
-		if err := json.Unmarshal(rawItem, &it); err != nil {
-			switch it.Type {
-			case "", "reasoning", "function_call", "message":
+		if err := json.Unmarshal(rawItem, &it); err != nil || it.Type == "" {
+			switch rawType(rawItem) {
+			case "", "function_call", "message":
+				unreplayable = true
+				// null and {} hold nothing to lose.
+				if compactJSON(rawItem) != "{}" {
+					lost.add(fmt.Sprintf("output.%d", i), err)
+				}
+			case "reasoning":
+				// Not lost: the answer beside it is whole.
 				unreplayable = true
 			}
 			continue
@@ -455,6 +463,10 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 		// stateless foreground call should ever see, and never an answer.
 		return turn{model: t.model, usage: t.usage}, fmt.Errorf("llmwire: %w: response status %q (body: %s)",
 			ErrResponseShape, w.Status, bodySnippet(redact, raw))
+	}
+	// Before the no-answer check: what it misses may be what was lost.
+	if lost.n > 0 {
+		return turn{model: t.model, usage: t.usage}, lost.err(int64(len(w.Output)), "output items")
 	}
 	// A reasoning item alone is no answer: an empty success in all but name.
 	if len(t.calls) == 0 && t.content == "" && t.finish == "stop" {

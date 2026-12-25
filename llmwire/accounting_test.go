@@ -56,6 +56,11 @@ func TestChat_RefusedReplyIsAccounted(t *testing.T) {
 			`"usage":{"input_tokens":10,"output_tokens":16000}}`, opusRequest(User("x")), ErrSchemaEnforcement},
 		"responses": {`{"status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":16000}}`,
 			solRequest(User("x")), ErrResponseShape},
+		"messages, lost block": {`{"content":[{"type":"text","text":"a"},{"type":"text","text":7}],"stop_reason":"end_turn",` +
+			`"usage":{"input_tokens":10,"output_tokens":16000}}`, opusRequest(User("x")), ErrMalformedResponse},
+		"responses, lost item": {`{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"a"}]},` +
+			`{"type":"function_call","name":7}],"usage":{"input_tokens":10,"output_tokens":16000}}`,
+			solRequest(User("x")), ErrMalformedResponse},
 	} {
 		c := clientOn(t, jsonServer(t, http.StatusOK, tc.body).URL)
 		resp, _, err := c.Chat(context.Background(), tc.req)

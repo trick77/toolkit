@@ -168,25 +168,104 @@ func TestCost_UnsetTimeIsLeftOut(t *testing.T) {
 	}
 }
 
-// A block or item that does not decode is missing from the replay, and the rest
-// must not go back as if it were the whole turn.
-func TestReplay_UndecodableItemDropsTheItems(t *testing.T) {
-	m, err := parseMessagesResponseWith(Redact, json.RawMessage(
-		`{"content":[{"type":"thinking","thinking":7},{"type":"tool_use","id":"t","name":"f","input":{}}],"stop_reason":"tool_use"}`))
-	if err != nil || m.ResponseItems != nil || len(m.ToolCalls) != 1 {
-		t.Errorf("messages: items %s, calls %v, err %v", m.ResponseItems, m.ToolCalls, err)
+// A block or item of the answer that does not decode, or does not say what it
+// is, fails a whole reply as it fails a stream. The error names the place, never
+// the value, and what was billed is kept beside it.
+func TestLostPart_WholeReplies(t *testing.T) {
+	const (
+		text   = `{"type":"text","text":"a"}`
+		msg    = `{"type":"message","content":[{"type":"output_text","text":"a"}]}`
+		noType = `{"text":"SECRET"}`
+	)
+	messages := func(stop string, blocks ...string) string {
+		return `{"content":[` + strings.Join(blocks, ",") + `],"stop_reason":"` + stop + `","usage":{"input_tokens":3,"output_tokens":7}}`
 	}
-	s, err := readMessagesBody(t, sseBody([]string{opusStream[0],
-		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":7}}`,
-		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"a"}}`,
-		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`}))
+	responses := func(status string, items ...string) string {
+		return `{"status":"` + status + `","output":[` + strings.Join(items, ",") + `],"usage":{"input_tokens":3,"output_tokens":7}}`
+	}
+	for name, tc := range map[string]struct {
+		parse    func(redactor, json.RawMessage) (*ChatResponse, error)
+		body     string
+		sentinel error
+		want     string // in the error
+	}{
+		"messages: text": {parseMessagesResponseWith, messages("end_turn", text, `{"type":"text","text":["SECRET"]}`),
+			ErrMalformedResponse, "1 of 2 content blocks did not decode, first: content.1.text is array"},
+		"messages: thinking": {parseMessagesResponseWith, messages("end_turn", `{"type":"thinking","thinking":424242}`, text),
+			ErrMalformedResponse, "content.0.thinking is number"},
+		"messages: redacted_thinking": {parseMessagesResponseWith, messages("end_turn", `{"type":"redacted_thinking","data":{"x":"SECRET"}}`, text),
+			ErrMalformedResponse, "content.0.data is object"},
+		"messages: tool_use, no other answer": {parseMessagesResponseWith, messages("tool_use", `{"type":"tool_use","id":424242,"name":"SECRET"}`),
+			ErrMalformedResponse, "content.0.id is number"},
+		"messages: unreadable, two lost": {parseMessagesResponseWith, messages("end_turn", `"SECRET"`, text, `{"type":424242}`),
+			ErrMalformedResponse, "2 of 3 content blocks did not decode, first: content.0 is string"},
+		"messages: no type": {parseMessagesResponseWith, messages("end_turn", text, noType),
+			ErrMalformedResponse, "content.1 has no type"},
+		// The checks a loss goes ahead of, and the one it does not.
+		"messages: no answer left": {parseMessagesResponseWith, messages("end_turn", noType), ErrMalformedResponse, "content.0 has no type"},
+		"messages: no stop_reason": {parseMessagesResponseWith, messages("", noType), ErrMalformedResponse, "content.0 has no type"},
+		"messages: schema broken":  {parseMessagesResponseWith, messages("schema_enforcement_failed", noType, text), ErrSchemaEnforcement, ""},
 
-	// In a stream the lost block is an error too.
-	if !errors.Is(err, ErrMalformedResponse) || s.ResponseItems != nil || s.Content != "a" {
-		t.Errorf("messages stream: %+v, err %v", s, err)
+		"responses: message": {parseResponsesResponseWith, responses("completed", msg, `{"type":"message","content":"SECRET"}`),
+			ErrMalformedResponse, "1 of 2 output items did not decode, first: output.1.content is string"},
+		"responses: function_call": {parseResponsesResponseWith, responses("completed", msg, `{"type":"function_call","call_id":424242,"name":"SECRET"}`),
+			ErrMalformedResponse, "output.1.call_id is number"},
+		"responses: unreadable": {parseResponsesResponseWith, responses("completed", `["SECRET"]`, msg),
+			ErrMalformedResponse, "output.0 is array"},
+		"responses: no type": {parseResponsesResponseWith, responses("completed", msg, noType),
+			ErrMalformedResponse, "output.1 has no type"},
+		"responses: no answer left": {parseResponsesResponseWith, responses("completed", noType), ErrMalformedResponse, "output.0 has no type"},
+		"responses: incomplete":     {parseResponsesResponseWith, responses("incomplete", noType), ErrMalformedResponse, "output.0 has no type"},
+		"responses: bad status":     {parseResponsesResponseWith, responses("queued", `{"type":"message","content":7}`), ErrResponseShape, "queued"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := tc.parse(Redact, json.RawMessage(tc.body))
+			if !errors.Is(err, tc.sentinel) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %v with %q", err, tc.sentinel, tc.want)
+			}
+			if s := err.Error(); strings.Contains(s, "SECRET") || strings.Contains(s, "4242") {
+				t.Errorf("err = %v quotes the reply", err)
+			}
+			if resp == nil || Tokens(resp.Usage.Output.Total) != 7 || resp.Content != "" || resp.ToolCalls != nil {
+				t.Errorf("beside the error: %+v, want the usage alone", resp)
+			}
+		})
+	}
+}
+
+// The deltas already delivered come back beside the error, no finish event
+// goes out, and the usage counts.
+func TestReadResponsesStream_LostItemInCompleted(t *testing.T) {
+	res, events, err := readResponsesSSE(t, []string{
+		`data: {"type":"response.output_text.delta","output_index":0,"delta":"par"}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":"SECRET"}],` +
+			`"usage":{"input_tokens":3,"output_tokens":7}}}`})
+	if !errors.Is(err, ErrMalformedResponse) || !strings.Contains(err.Error(), "output.0.content is string") {
+		t.Errorf("err = %v", err)
+	}
+	if res.Content != "par" || Tokens(res.Usage.Output.Total) != 7 || res.ResponseItems != nil {
+		t.Errorf("result = %+v, want the partial and the usage", res)
+	}
+	if len(events) != 1 || events[0].kind != evContent {
+		t.Errorf("events = %+v, want the one delta", events)
+	}
+}
+
+// A block or item that is skipped is missing from the replay, and the rest must
+// not go back as if it were the whole turn.
+func TestReplay_SkippedItemDropsTheItems(t *testing.T) {
+	// null and {} hold nothing; a vendor's type is not ours to read.
+	for _, block := range []string{`{"type":"vendor_block","id":7}`, `null`, `{ }`} {
+		m, err := parseMessagesResponseWith(Redact, json.RawMessage(
+			`{"content":[`+block+`,{"type":"tool_use","id":"t","name":"f","input":{}}],"stop_reason":"tool_use"}`))
+		if err != nil || m.ResponseItems != nil || len(m.ToolCalls) != 1 {
+			t.Errorf("messages %s: %+v, err %v", block, m, err)
+		}
 	}
 	for item, replays := range map[string]bool{
-		`{"type":"reasoning","id":7}`:       false,
+		`{"type":"reasoning","id":7}`:       false, // the answer beside it is whole
+		`null`:                              false,
+		`{ }`:                               false,
 		`{"type":"web_search_call","id":7}`: true, // left out of a replay whole or not
 	} {
 		r, err := parseResponsesResponseWith(Redact, json.RawMessage(
