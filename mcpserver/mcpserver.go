@@ -55,8 +55,8 @@ type Server struct {
 	// Aliases maps retired tool names to current ones. They answer calls but are never listed: a client that cached
 	// the old tools/list keeps working until it refreshes.
 	Aliases map[string]string
-	// ToolsTTL is how long a 2026-07-28 client may cache tools/list and discovery; 0 is an hour. A tool set that
-	// changes per user (InstructionsFunc, DescriptionFunc) wants it short.
+	// ToolsTTL is how long a 2026-07-28 client may cache tools/list and discovery; 0 is an hour. Instructions
+	// that change per user (InstructionsFunc) want it short.
 	ToolsTTL time.Duration
 	// ToolTimeout bounds one tool call; 0 is 25 s.
 	ToolTimeout time.Duration
@@ -85,11 +85,9 @@ type Tool struct {
 	Name        string
 	Title       string // display name, sent top-level and as annotations.title
 	Description string
-	// DescriptionFunc, when set, replaces Description in tools/list, built per request.
-	DescriptionFunc func(ctx context.Context) string
-	Schema          map[string]any // input JSON schema, nil for no arguments; ObjectSchema builds the usual closed object
-	ReadOnly        bool           // annotations.readOnlyHint
-	OpenWorld       bool           // annotations.openWorldHint: the tool reaches beyond the server's own data
+	Schema      map[string]any // input JSON schema, nil for no arguments; ObjectSchema builds the usual closed object
+	ReadOnly    bool           // annotations.readOnlyHint
+	OpenWorld   bool           // annotations.openWorldHint: the tool reaches beyond the server's own data
 	// MaxArgBytes bounds this tool's arguments; 0 is 1 MiB. A tool that takes an image as an argument (base64)
 	// raises it; every other method and tool keeps the 1 MiB request cap.
 	MaxArgBytes int
@@ -314,13 +312,9 @@ func (h *handler) instructions(ctx context.Context) string {
 	return h.s.Instructions
 }
 
-func (h *handler) toolDefs(ctx context.Context) []map[string]any {
+func (h *handler) toolDefs() []map[string]any {
 	out := make([]map[string]any, 0, len(h.s.Tools))
 	for _, t := range h.s.Tools {
-		desc := t.Description
-		if t.DescriptionFunc != nil {
-			desc = t.DescriptionFunc(ctx)
-		}
 		schema := t.Schema
 		if schema == nil { // MCP wants an object, and a client may refuse the whole list over one null
 			schema = ObjectSchema(nil)
@@ -330,7 +324,7 @@ func (h *handler) toolDefs(ctx context.Context) []map[string]any {
 		out = append(out, map[string]any{
 			"name":        t.Name,
 			"title":       t.Title,
-			"description": desc,
+			"description": t.Description,
 			"inputSchema": schema,
 			"annotations": map[string]any{"title": t.Title, "readOnlyHint": t.ReadOnly, "openWorldHint": t.OpenWorld},
 		})
@@ -338,12 +332,8 @@ func (h *handler) toolDefs(ctx context.Context) []map[string]any {
 	return out
 }
 
-func (h *handler) callTool(w http.ResponseWriter, r *http.Request, req request, modern bool) {
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
+func (h *handler) callTool(w http.ResponseWriter, r *http.Request, req request, p envelope, modern bool) {
+	if p.Name == "" {
 		writeRPCError(w, http.StatusOK, req.ID, codeInvalidParams, "tools/call needs a tool name", nil)
 		return
 	}
@@ -412,7 +402,7 @@ func (h *handler) callTool(w http.ResponseWriter, r *http.Request, req request, 
 
 // imageContent turns images into image blocks, in order, while they fit maxImages together, with their meta. Each
 // one left out (no type or bytes, over the budget) is named "image N" for the text. A meta that JSON cannot encode
-// (NaN, a func) goes out empty: the reply is written after its 200, so a failed encode would lose every image.
+// (NaN, a func) goes out empty: it would turn the whole reply into an internal error.
 func (h *handler) imageContent(tool string, imgs []Image) (blocks, metas []map[string]any, dropped []string, used int) {
 	for i, img := range imgs {
 		label := "image " + strconv.Itoa(i+1)
@@ -442,8 +432,8 @@ func (h *handler) imageContent(tool string, imgs []Image) (blocks, metas []map[s
 
 // structuredContent is the Structured keys that go out, in key order while they fit maxStructuredBytes together.
 // "sources" and "images" stay the library's in any case (clients match JSON keys case-insensitively); a value
-// that does not encode (NaN, a func) would lose the whole reply after its 200. Each one left out is named for
-// the text, a reserved key only logged: it is the tool's mistake, not the model's business.
+// that does not encode (NaN, a func) would turn the whole reply into an internal error. Each one left out is named
+// for the text, a reserved key only logged: it is the tool's mistake, not the model's business.
 func (h *handler) structuredContent(tool string, in map[string]any) (out map[string]any, dropped []string) {
 	out = map[string]any{}
 	used := 0

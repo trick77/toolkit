@@ -23,10 +23,11 @@ const (
 	metaServerInfo      = "io.modelcontextprotocol/serverInfo"
 )
 
-// envelope is the part of params every method shares.
+// envelope is params as dispatch reads them: _meta on any method, the rest of a tools/call.
 type envelope struct {
-	Meta map[string]json.RawMessage `json:"_meta"`
-	Name string                     `json:"name"`
+	Meta      map[string]json.RawMessage `json:"_meta"`
+	Name      string                     `json:"name"`
+	Arguments json.RawMessage            `json:"arguments"`
 }
 
 func (h *handler) dispatch(w http.ResponseWriter, r *http.Request, req request) {
@@ -37,15 +38,16 @@ func (h *handler) dispatch(w http.ResponseWriter, r *http.Request, req request) 
 			return
 		}
 	}
-	var version string
 	if raw, ok := env.Meta[metaProtocolVersion]; ok {
-		_ = json.Unmarshal(raw, &version)
-	}
-	if version != "" {
+		var version string
+		if err := json.Unmarshal(raw, &version); err != nil {
+			writeRPCError(w, http.StatusOK, req.ID, codeInvalidParams, "_meta protocolVersion must be a string", nil)
+			return
+		}
 		h.dispatchModern(w, r, req, env, version)
 		return
 	}
-	h.dispatchLegacy(w, r, req)
+	h.dispatchLegacy(w, r, req, env)
 }
 
 func (h *handler) dispatchModern(w http.ResponseWriter, r *http.Request, req request, env envelope, version string) {
@@ -81,18 +83,18 @@ func (h *handler) dispatchModern(w http.ResponseWriter, r *http.Request, req req
 		}))
 	case "tools/list":
 		writeResult(w, req.ID, h.modern(map[string]any{
-			"tools":      h.toolDefs(r.Context()),
+			"tools":      h.toolDefs(),
 			"ttlMs":      h.ttlMs,
 			"cacheScope": "private",
 		}))
 	case "tools/call":
-		h.callTool(w, r, req, true)
+		h.callTool(w, r, req, env, true)
 	default:
 		writeRPCError(w, http.StatusNotFound, req.ID, codeMethodNotFound, "method not found", nil)
 	}
 }
 
-func (h *handler) dispatchLegacy(w http.ResponseWriter, r *http.Request, req request) {
+func (h *handler) dispatchLegacy(w http.ResponseWriter, r *http.Request, req request, env envelope) {
 	switch hv := r.Header.Get("MCP-Protocol-Version"); {
 	case hv == ModernProtocolVersion:
 		writeRPCError(w, http.StatusBadRequest, req.ID, codeHeaderMismatch, "a 2026-07-28 request must carry _meta", nil)
@@ -126,9 +128,9 @@ func (h *handler) dispatchLegacy(w http.ResponseWriter, r *http.Request, req req
 	case "ping":
 		writeResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeResult(w, req.ID, map[string]any{"tools": h.toolDefs(r.Context())})
+		writeResult(w, req.ID, map[string]any{"tools": h.toolDefs()})
 	case "tools/call":
-		h.callTool(w, r, req, false)
+		h.callTool(w, r, req, env, false)
 	default:
 		writeRPCError(w, http.StatusOK, req.ID, codeMethodNotFound, "method not found", nil)
 	}

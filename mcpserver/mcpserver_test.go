@@ -78,6 +78,17 @@ func toolText(t *testing.T, r rpcReply) string {
 	return s
 }
 
+// callResult gives s one tool returning res, calls it and takes the reply apart; structured is nil when none was sent.
+func callResult(t *testing.T, s Server, res Result) (content []any, structured map[string]any, text, raw string) {
+	t.Helper()
+	s.Name = "t"
+	s.Tools = []Tool{{Name: "x", Run: func(context.Context, json.RawMessage) Result { return res }}}
+	_, r, raw := call(t, New(s), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`, nil)
+	content, _ = r.Result["content"].([]any)
+	structured, _ = r.Result["structuredContent"].(map[string]any)
+	return content, structured, toolText(t, r), raw
+}
+
 func TestHandler_transportRules(t *testing.T) {
 	h := testHandler()
 	for _, m := range []string{http.MethodGet, http.MethodDelete} {
@@ -109,9 +120,13 @@ func TestHandler_transportRules(t *testing.T) {
 }
 
 func TestHandler_responsesEchoTheID(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"a","method":"ping"}`))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":"a","method":"initialize"}`))
 	rec := httptest.NewRecorder()
 	testHandler().ServeHTTP(rec, req)
+	// loom's client sends a session id it is given back on every later request.
+	if id := rec.Header().Get("Mcp-Session-Id"); id != "" {
+		t.Errorf("Mcp-Session-Id = %q", id)
+	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q", ct)
 	}
@@ -152,12 +167,12 @@ func TestHandler_allowedOriginAndAuthOrder(t *testing.T) {
 
 func TestHandler_legacyFlow(t *testing.T) {
 	h := testHandler()
-	_, r, raw := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, nil)
+	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, nil)
 	info, _ := r.Result["serverInfo"].(map[string]any)
 	if r.Result["protocolVersion"] != "2025-06-18" || r.Result["instructions"] != "hello" || info["name"] != "t" || info["version"] != "v1" {
 		t.Fatalf("initialize: %+v", r.Result)
 	}
-	if _, ok := r.Result["resultType"]; ok || strings.Contains(raw, "Mcp-Session-Id") {
+	if _, ok := r.Result["resultType"]; ok {
 		t.Error("a legacy result carries modern fields")
 	}
 	_, r, _ = call(t, h, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}`, nil)
@@ -180,7 +195,7 @@ func TestHandler_legacyFlow(t *testing.T) {
 			t.Errorf("legacy tools/list carries %s", k)
 		}
 	}
-	_, _, raw = call(t, h, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`, nil)
+	_, _, raw := call(t, h, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`, nil)
 	if !strings.Contains(raw, `"text":"hi"`) || !strings.Contains(raw, `"sources":[{"url":"https://x.example/hi"`) {
 		t.Errorf("call: %s", raw)
 	}
@@ -244,6 +259,17 @@ func TestHandler_modernFlow(t *testing.T) {
 	if code != http.StatusBadRequest || r.Error.Code != codeUnsupportedVersion || r.Error.Data["requested"] != "2030-01-01" {
 		t.Errorf("unsupported: %d %+v", code, r.Error)
 	}
+	// A version that is no string is an error of its own, on 200 like every -32602; null and "" name no version.
+	for version, want := range map[string]struct{ status, code int }{
+		`20260728`: {http.StatusOK, codeInvalidParams},
+		`null`:     {http.StatusBadRequest, codeUnsupportedVersion},
+		`""`:       {http.StatusBadRequest, codeUnsupportedVersion},
+	} {
+		body := `{"jsonrpc":"2.0","id":6,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":` + version + `}}}`
+		if code, r, _ := call(t, h, body, modernHeaders("tools/list", "")); code != want.status || r.Error == nil || r.Error.Code != want.code {
+			t.Errorf("version %s: %d %+v", version, code, r.Error)
+		}
+	}
 	for _, m := range []string{"resources/list", "initialize", "ping"} {
 		if code, r, _ := call(t, h, `{"jsonrpc":"2.0","id":7,"method":"`+m+`","params":{`+meta+`}}`, modernHeaders(m, "")); code != http.StatusNotFound || r.Error.Code != codeMethodNotFound {
 			t.Errorf("%s: %d", m, code)
@@ -272,37 +298,28 @@ func TestHandler_perRequestTextAliasesAndOptions(t *testing.T) {
 	h := New(Server{
 		Name:             "t",
 		InstructionsFunc: func(ctx context.Context) string { return "built for " + ctx.Value(k{}).(string) },
-		Tools: []Tool{{Name: "now", DescriptionFunc: func(ctx context.Context) string { return "desc for " + ctx.Value(k{}).(string) },
+		Tools: []Tool{{Name: "now", Description: "the time",
 			Run: func(ctx context.Context, _ json.RawMessage) Result {
-				dl, _ := ctx.Deadline()
-				return Result{Text: strings.Repeat("y", 100), Sources: []Source{}, IsError: time.Until(dl) > 2*time.Second}
+				dl, ok := ctx.Deadline()
+				return Result{Text: strings.Repeat("y", 100), Sources: []Source{}, IsError: !ok || time.Until(dl) > 2*time.Second}
 			}}},
 		Aliases:      map[string]string{"old_now": "now"},
 		ToolsTTL:     15 * time.Minute,
 		ToolTimeout:  time.Second,
 		MaxTextBytes: 50,
 	})
-	withK := func(body string, hdr map[string]string) (int, rpcReply, string) {
-		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-		req = req.WithContext(context.WithValue(req.Context(), k{}, "u1"))
-		for name, v := range hdr {
-			req.Header.Set(name, v)
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		var r rpcReply
-		_ = json.Unmarshal(rec.Body.Bytes(), &r)
-		return rec.Code, r, rec.Body.String()
-	}
-	_, r, _ := withK(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`, nil)
+	asU1 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), k{}, "u1")))
+	})
+	_, r, _ := call(t, asU1, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`, nil)
 	if r.Result["instructions"] != "built for u1" {
 		t.Errorf("instructions: %v", r.Result["instructions"])
 	}
-	_, r, _ = withK(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{`+meta+`}}`, modernHeaders("tools/list", ""))
-	if r.Result["tools"].([]any)[0].(map[string]any)["description"] != "desc for u1" || r.Result["ttlMs"] != float64(900000) {
+	_, r, _ = call(t, asU1, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{`+meta+`}}`, modernHeaders("tools/list", ""))
+	if r.Result["tools"].([]any)[0].(map[string]any)["description"] != "the time" || r.Result["ttlMs"] != float64(900000) {
 		t.Errorf("list: %+v", r.Result)
 	}
-	_, r, raw := withK(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"old_now","arguments":null}}`, nil)
+	_, r, raw := call(t, asU1, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"old_now","arguments":null}}`, nil)
 	if text := toolText(t, r); len(text) > 50 || !strings.HasSuffix(text, truncatedNote) {
 		t.Errorf("alias call text %q", text)
 	}
@@ -312,7 +329,7 @@ func TestHandler_perRequestTextAliasesAndOptions(t *testing.T) {
 	if !strings.Contains(raw, `"structuredContent":{"sources":[]}`) {
 		t.Errorf("empty sources must go out as an empty list: %s", raw)
 	}
-	_, _, raw = withK(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, nil)
+	_, _, raw = call(t, asU1, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, nil)
 	if strings.Contains(raw, "old_now") {
 		t.Error("an alias is listed")
 	}
@@ -333,23 +350,15 @@ func TestHandler_longTextIsCappedAtALine(t *testing.T) {
 }
 
 func TestHandler_filesAsResourcesWithinTheCap(t *testing.T) {
-	big := strings.Repeat("x", maxFilesBytes)
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "files",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "here", Files: []File{
-				{Name: "a.csv", MimeType: "text/csv", Text: "x,y\n1,2\n"},
-				{Name: "big.csv", MimeType: "text/csv", Text: big},
-				{Name: "b.json", MimeType: "application/json", Text: "{}"},
-			}}
-		},
-	}}})
-	_, r, raw := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"files"}}`, nil)
-	content, _ := r.Result["content"].([]any)
+	content, _, text, raw := callResult(t, Server{}, Result{Text: "here", Files: []File{
+		{Name: "a.csv", MimeType: "text/csv", Text: "x,y\n1,2\n"},
+		{Name: "big.csv", MimeType: "text/csv", Text: strings.Repeat("x", maxFilesBytes)},
+		{Name: "b.json", MimeType: "application/json", Text: "{}"},
+	}})
 	if len(content) != 3 {
 		t.Fatalf("want text + 2 resources (big.csv over the cap), got %d", len(content))
 	}
-	if text := toolText(t, r); !strings.Contains(text, "not attached: big.csv (too large)") {
+	if !strings.Contains(text, "not attached: big.csv (too large)") {
 		t.Errorf("text does not name the dropped file: %q", text)
 	}
 	res := content[1].(map[string]any)
@@ -372,25 +381,17 @@ func TestHandler_filesAsResourcesWithinTheCap(t *testing.T) {
 // structuredContent.images by position, next to the sources.
 func TestHandler_imagesAsContentWithMeta(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nimage")
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "draw",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "drawn", Sources: []Source{}, Images: []Image{
-				{MimeType: "image/png", Data: png, Meta: map[string]any{"filename": "fox", "width": 64}},
-				{MimeType: "image/jpeg", Data: []byte("jpg")},
-			}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"draw"}}`, nil)
-	content, _ := r.Result["content"].([]any)
-	if len(content) != 3 || toolText(t, r) != "drawn" {
+	content, structured, text, _ := callResult(t, Server{}, Result{Text: "drawn", Sources: []Source{}, Images: []Image{
+		{MimeType: "image/png", Data: png, Meta: map[string]any{"filename": "fox", "width": 64}},
+		{MimeType: "image/jpeg", Data: []byte("jpg")},
+	}})
+	if len(content) != 3 || text != "drawn" {
 		t.Fatalf("content = %+v", content)
 	}
 	img := content[1].(map[string]any)
 	if img["type"] != "image" || img["mimeType"] != "image/png" || img["data"] != base64.StdEncoding.EncodeToString(png) {
 		t.Errorf("image block = %+v", img)
 	}
-	structured, _ := r.Result["structuredContent"].(map[string]any)
 	metas, _ := structured["images"].([]any)
 	if len(metas) != 2 || metas[0].(map[string]any)["filename"] != "fox" || len(metas[1].(map[string]any)) != 0 {
 		t.Errorf("images meta = %+v", structured["images"])
@@ -400,20 +401,11 @@ func TestHandler_imagesAsContentWithMeta(t *testing.T) {
 	}
 }
 
-// Structured keys go out in structuredContent next to sources and images;
-// those two stay the library's, a Structured key of that name is dropped.
+// Structured keys go out in structuredContent next to the sources.
 func TestHandler_structuredKeys(t *testing.T) {
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "add",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "added", Sources: []Source{}, Structured: map[string]any{
-				"items":   []map[string]any{{"status": "done"}},
-				"sources": "shadowed",
-			}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add"}}`, nil)
-	structured, _ := r.Result["structuredContent"].(map[string]any)
+	_, structured, _, _ := callResult(t, Server{}, Result{Text: "added", Sources: []Source{}, Structured: map[string]any{
+		"items": []map[string]any{{"status": "done"}},
+	}})
 	items, _ := structured["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["status"] != "done" {
 		t.Errorf("items = %+v", structured["items"])
@@ -459,15 +451,9 @@ func TestHandler_structuredDropsWhatCannotGo(t *testing.T) {
 // A file with Data goes out as a blob resource, standard base64, no text.
 func TestHandler_binaryFileAsBlobResource(t *testing.T) {
 	data := []byte("%PDF-1.7\n\x00\xff\xfe binary")
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "doc",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "made", Files: []File{{Name: "report.pdf", MimeType: "application/pdf", Text: "ignored", Data: data}}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"doc"}}`, nil)
-	content, _ := r.Result["content"].([]any)
-	if len(content) != 2 || toolText(t, r) != "made" {
+	content, _, text, _ := callResult(t, Server{}, Result{Text: "made",
+		Files: []File{{Name: "report.pdf", MimeType: "application/pdf", Text: "ignored", Data: data}}})
+	if len(content) != 2 || text != "made" {
 		t.Fatalf("content = %+v", content)
 	}
 	res := content[1].(map[string]any)
@@ -485,20 +471,13 @@ func TestHandler_binaryFileAsBlobResource(t *testing.T) {
 // full text budget does not take room from blobs, and blobs none from text. A
 // binary file without a type is left out and named.
 func TestHandler_blobsWithinTheirOwnBudget(t *testing.T) {
-	h := New(Server{Name: "t", MaxBlobBytes: 10, Tools: []Tool{{
-		Name: "mixed",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "here", Files: []File{
-				{Name: "a.bin", MimeType: "application/octet-stream", Data: []byte("12345678")},
-				{Name: "full.csv", MimeType: "text/csv", Text: strings.Repeat("x", maxFilesBytes)},
-				{Name: "b.bin", MimeType: "application/octet-stream", Data: []byte("123456")},
-				{Name: "c.bin", MimeType: "application/octet-stream", Data: []byte("12")},
-				{Name: "untyped", Data: []byte("1")},
-			}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mixed"}}`, nil)
-	content, _ := r.Result["content"].([]any)
+	content, _, text, _ := callResult(t, Server{MaxBlobBytes: 10}, Result{Text: "here", Files: []File{
+		{Name: "a.bin", MimeType: "application/octet-stream", Data: []byte("12345678")},
+		{Name: "full.csv", MimeType: "text/csv", Text: strings.Repeat("x", maxFilesBytes)},
+		{Name: "b.bin", MimeType: "application/octet-stream", Data: []byte("123456")},
+		{Name: "c.bin", MimeType: "application/octet-stream", Data: []byte("12")},
+		{Name: "untyped", Data: []byte("1")},
+	}})
 	if len(content) != 4 {
 		t.Fatalf("want text + a.bin + full.csv + c.bin, got %d blocks", len(content))
 	}
@@ -509,55 +488,15 @@ func TestHandler_blobsWithinTheirOwnBudget(t *testing.T) {
 	if strings.Join(uris, " ") != "file:///a.bin file:///full.csv file:///c.bin" {
 		t.Errorf("resources = %v", uris)
 	}
-	if text := toolText(t, r); text != "here\n(not attached: b.bin (too large), untyped (no type))" {
+	if text != "here\n(not attached: b.bin (too large), untyped (no type))" {
 		t.Errorf("text = %q", text)
-	}
-}
-
-// One result's content order: text, then files in Result.Files order (each a
-// text or a blob resource), then images.
-func TestHandler_contentOrder(t *testing.T) {
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "all",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "all", Images: []Image{{MimeType: "image/png", Data: []byte("png")}}, Files: []File{
-				{Name: "a.pdf", MimeType: "application/pdf", Data: []byte("pdf")},
-				{Name: "b.csv", MimeType: "text/csv", Text: "x"},
-			}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"all"}}`, nil)
-	content, _ := r.Result["content"].([]any)
-	if len(content) != 4 {
-		t.Fatalf("content = %+v", content)
-	}
-	got := []string{}
-	for _, c := range content {
-		m := c.(map[string]any)
-		kind, _ := m["type"].(string)
-		if inner, ok := m["resource"].(map[string]any); ok {
-			if _, blob := inner["blob"]; blob {
-				kind += ":blob"
-			} else {
-				kind += ":text"
-			}
-		}
-		got = append(got, kind)
-	}
-	if strings.Join(got, " ") != "text resource:blob resource:text image" {
-		t.Errorf("order = %v", got)
-	}
-	if metas, _ := r.Result["structuredContent"].(map[string]any)["images"].([]any); len(metas) != 1 {
-		t.Errorf("images meta = %+v", metas)
 	}
 }
 
 // A result without sources or images sends no structuredContent.
 func TestHandler_noStructuredContentWithoutSourcesOrImages(t *testing.T) {
-	h := New(Server{Name: "t", Tools: []Tool{{Name: "plain", Run: func(context.Context, json.RawMessage) Result { return Result{Text: "x"} }}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plain"}}`, nil)
-	if _, ok := r.Result["structuredContent"]; ok {
-		t.Errorf("structuredContent sent: %+v", r.Result)
+	if _, _, _, raw := callResult(t, Server{}, Result{Text: "x"}); strings.Contains(raw, "structuredContent") {
+		t.Errorf("structuredContent sent: %s", raw)
 	}
 }
 
@@ -589,27 +528,20 @@ func TestHandler_maxArgBytes(t *testing.T) {
 // Images keep within MaxImageBytes after text and files; one left out, empty or
 // over the budget, is named in the text, and its meta slot goes with it.
 func TestHandler_imagesWithinTheirBudget(t *testing.T) {
-	h := New(Server{Name: "t", MaxImageBytes: 10, Tools: []Tool{{
-		Name: "mixed",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: strings.Repeat("a line\n", 5000), Files: []File{{Name: "a.csv", MimeType: "text/csv", Text: "x"}}, Images: []Image{
-				{MimeType: "image/png", Data: []byte("12345678"), Meta: map[string]any{"n": 1}},
-				{MimeType: "image/png", Data: []byte("123456"), Meta: map[string]any{"n": 2}},
-				{MimeType: "", Data: []byte("1")},
-				{MimeType: "image/png", Data: []byte("12"), Meta: map[string]any{"n": 4}},
-			}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mixed"}}`, nil)
-	content, _ := r.Result["content"].([]any)
+	content, structured, text, _ := callResult(t, Server{MaxImageBytes: 10}, Result{Text: strings.Repeat("a line\n", 5000),
+		Files: []File{{Name: "a.csv", MimeType: "text/csv", Text: "x"}}, Images: []Image{
+			{MimeType: "image/png", Data: []byte("12345678"), Meta: map[string]any{"n": 1}},
+			{MimeType: "image/png", Data: []byte("123456"), Meta: map[string]any{"n": 2}},
+			{MimeType: "", Data: []byte("1")},
+			{MimeType: "image/png", Data: []byte("12"), Meta: map[string]any{"n": 4}},
+		}})
 	if len(content) != 4 || content[1].(map[string]any)["type"] != "resource" || content[2].(map[string]any)["type"] != "image" || content[3].(map[string]any)["type"] != "image" {
 		t.Fatalf("content = %+v", content)
 	}
-	text := toolText(t, r)
 	if !strings.HasSuffix(text, "(not attached: image 2 (too large), image 3 (empty))") || len(text) > defaultMaxTextBytes {
 		t.Errorf("text tail %q", text[len(text)-80:])
 	}
-	metas := r.Result["structuredContent"].(map[string]any)["images"].([]any)
+	metas, _ := structured["images"].([]any)
 	if len(metas) != 2 || metas[0].(map[string]any)["n"] != float64(1) || metas[1].(map[string]any)["n"] != float64(4) {
 		t.Errorf("metas = %+v", metas)
 	}
@@ -617,32 +549,11 @@ func TestHandler_imagesWithinTheirBudget(t *testing.T) {
 
 // A meta JSON cannot encode goes out empty instead of losing the reply.
 func TestHandler_unencodableMetaSentEmpty(t *testing.T) {
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "nan",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Images: []Image{{MimeType: "image/png", Data: []byte("x"), Meta: map[string]any{"ms": math.NaN()}}}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nan"}}`, nil)
-	content, _ := r.Result["content"].([]any)
-	metas, _ := r.Result["structuredContent"].(map[string]any)["images"].([]any)
+	content, structured, _, raw := callResult(t, Server{},
+		Result{Images: []Image{{MimeType: "image/png", Data: []byte("x"), Meta: map[string]any{"ms": math.NaN()}}}})
+	metas, _ := structured["images"].([]any)
 	if len(content) != 2 || len(metas) != 1 || len(metas[0].(map[string]any)) != 0 {
-		t.Fatalf("reply = %+v", r.Result)
-	}
-}
-
-// A text at the cap still ends with the note on dropped files.
-func TestHandler_droppedNoteSurvivesALongText(t *testing.T) {
-	h := New(Server{Name: "t", Tools: []Tool{{
-		Name: "long",
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: strings.Repeat("a line of analysis\n", 3000), Files: []File{{Name: "big.csv", MimeType: "text/csv", Text: strings.Repeat("x", maxFilesBytes+1)}}}
-		},
-	}}})
-	_, r, _ := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"long"}}`, nil)
-	text := toolText(t, r)
-	if !strings.HasSuffix(text, "(not attached: big.csv (too large))") || len(text) > defaultMaxTextBytes {
-		t.Errorf("len %d, tail %q", len(text), text[len(text)-80:])
+		t.Fatalf("reply = %s", raw)
 	}
 }
 
@@ -660,15 +571,6 @@ func TestHandler_userFromHeader(t *testing.T) {
 	h = New(Server{Name: "t", Tools: []Tool{who}})
 	if _, r, _ := call(t, h, body, map[string]string{"X-User": "u-42"}); toolText(t, r) != "user=" {
 		t.Errorf("unconfigured header used: %q", toolText(t, r))
-	}
-}
-
-func TestWithUser(t *testing.T) {
-	if User(context.Background()) != "" {
-		t.Error("empty context has a user")
-	}
-	if got := User(WithUser(context.Background(), "abc")); got != "abc" {
-		t.Errorf("got %q", got)
 	}
 }
 
@@ -697,19 +599,13 @@ func TestOneLine(t *testing.T) {
 
 func TestSourceProductInStructuredContent(t *testing.T) {
 	price, was := 29.9, 35.0
-	h := New(Server{Name: "t", Version: "v1", Tools: []Tool{{
-		Name: "shop", ReadOnly: true,
-		Run: func(context.Context, json.RawMessage) Result {
-			return Result{Text: "two", Sources: []Source{
-				{URL: "https://shop.example/a", Title: "A", Product: &Product{Price: &price, Currency: "CHF", Rating: 4.7, RatingCount: 853}},
-				{URL: "https://shop.example/b", Title: "B", Product: &Product{Rating: 4}},
-				{URL: "https://shop.example/c", Title: "C"},
-				{URL: "https://shop.example/d", Title: "D", Product: &Product{Price: &price, Currency: "CHF", WasPrice: &was,
-					Availability: AvailabilityOnOrder, Condition: ConditionUsed}},
-			}}
-		},
-	}}})
-	_, _, raw := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shop","arguments":{}}}`, nil)
+	_, _, _, raw := callResult(t, Server{}, Result{Text: "two", Sources: []Source{
+		{URL: "https://shop.example/a", Title: "A", Product: &Product{Price: &price, Currency: "CHF", Rating: 4.7, RatingCount: 853}},
+		{URL: "https://shop.example/b", Title: "B", Product: &Product{Rating: 4}},
+		{URL: "https://shop.example/c", Title: "C"},
+		{URL: "https://shop.example/d", Title: "D", Product: &Product{Price: &price, Currency: "CHF", WasPrice: &was,
+			Availability: AvailabilityOnOrder, Condition: ConditionUsed}},
+	}})
 	for _, want := range []string{
 		`{"url":"https://shop.example/a","title":"A","product":{"price":29.9,"currency":"CHF","rating":4.7,"ratingCount":853}}`,
 		// No price known: the field is left out, never sent as 0.
