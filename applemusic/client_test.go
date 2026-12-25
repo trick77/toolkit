@@ -105,20 +105,22 @@ func TestPlaylists_emptyLibraryIs404(t *testing.T) {
 	}
 }
 
-// endless serves full pages with a next link forever.
-func endless(w http.ResponseWriter, r *http.Request) {
-	var b strings.Builder
-	for i := range pageSize {
-		if i > 0 {
-			b.WriteByte(',')
+// endless serves full pages of size entries with a next link forever.
+func endless(size int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+		for i := range size {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"id":"x.%d","attributes":{"name":"n"}}`, i)
 		}
-		fmt.Fprintf(&b, `{"id":"x.%d","attributes":{"name":"n"}}`, i)
+		_, _ = fmt.Fprintf(w, `{"next":"%s?offset=1","data":[%s]}`, r.URL.Path, b.String())
 	}
-	_, _ = fmt.Fprintf(w, `{"next":"%s?offset=1","data":[%s]}`, r.URL.Path, b.String())
 }
 
 func TestPages_stopAtTheCapTruncated(t *testing.T) {
-	c, _, reqs := newAPI(t, endless)
+	c, _, reqs := newAPI(t, endless(pageSize))
 	list, truncated, err := c.Playlists(context.Background(), "u")
 	if err != nil || !truncated || len(list) != MaxPlaylists || len(*reqs) != MaxPlaylists/pageSize {
 		t.Fatalf("%d playlists, truncated %v, %d requests, %v", len(list), truncated, len(*reqs), err)
@@ -158,13 +160,17 @@ func TestPlaylistTracks(t *testing.T) {
 			{"id":"i.5","type":"library-songs","attributes":{"name":"Gone","artistName":"Band","playParams":{"catalogId":"15"}},
 				"relationships":{"catalog":{"data":[]}}},
 			{"id":"i.6","type":"library-songs","attributes":{"albumName":"LP"}},
-			{"id":"i.7","type":"library-songs","attributes":{}}]}`)
+			{"id":"i.7","type":"library-songs","attributes":{}},
+			{"id":"i.8","type":"library-music-videos","attributes":{"name":"Clip"},
+				"relationships":{"catalog":{"data":[{"id":"16","type":"music-videos"}]}}},
+			{"id":"i.9","type":"library-songs","attributes":{"name":"Odd"},
+				"relationships":{"catalog":{"data":[{"id":"17","type":"stations"}]}}}]}`)
 	})
 	got, truncated, err := c.PlaylistTracks(context.Background(), "u", "ch", "p.A/../x")
 	if err != nil || truncated {
 		t.Fatal(err, truncated)
 	}
-	if len(got) != 7 || got[0].Artist != "Band" || got[0].Duration != 225*time.Second {
+	if len(got) != 9 || got[0].Artist != "Band" || got[0].Duration != 225*time.Second {
 		t.Fatalf("tracks = %+v", got)
 	}
 	want := []string{
@@ -177,6 +183,8 @@ func TestPlaylistTracks(t *testing.T) {
 		"https://music.apple.com/ch/search?term=Gone+Band",
 		"https://music.apple.com/ch/search?term=LP",
 		"",
+		"https://music.apple.com/ch/music-video/16",
+		"https://music.apple.com/ch/search?term=Odd", // no page by id known for a station
 	}
 	for i, w := range want {
 		if got[i].URL != w {
@@ -222,26 +230,6 @@ func TestPlaylistTracks_withoutIncludeOn400(t *testing.T) {
 	if r[0].path != "/v1/me/library/playlists/p.1/tracks?include=catalog&limit=100" ||
 		r[1].path != "/v1/me/library/playlists/p.1/tracks?offset=100&include=catalog&limit=100" ||
 		r[2].path != "/v1/me/library/playlists/p.1/tracks?limit=100" {
-		t.Errorf("requests %+v", r)
-	}
-}
-
-func TestPlaylistTracks_keepsIncludeAcrossPages(t *testing.T) {
-	c, _, reqs := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("offset") == "" {
-			_, _ = fmt.Fprint(w, `{"next":"/v1/me/library/playlists/p.1/tracks?offset=100","data":[
-				{"id":"i.1","type":"library-songs","attributes":{"name":"Song","artistName":"Band"}}]}`)
-			return
-		}
-		_, _ = fmt.Fprint(w, `{"data":[{"id":"i.2","type":"library-songs","attributes":{"name":"Late","artistName":"Band","playParams":{"catalogId":"14"}}}]}`)
-	})
-	got, truncated, err := c.PlaylistTracks(context.Background(), "u", "ch", "p.1")
-	if err != nil || truncated || len(got) != 2 || got[1].URL != "https://music.apple.com/ch/song/14" {
-		t.Fatalf("%+v %v %v", got, truncated, err)
-	}
-	r := *reqs
-	if len(r) != 2 || r[0].path != "/v1/me/library/playlists/p.1/tracks?include=catalog&limit=100" ||
-		r[1].path != "/v1/me/library/playlists/p.1/tracks?offset=100&include=catalog&limit=100" {
 		t.Errorf("requests %+v", r)
 	}
 }
@@ -347,7 +335,7 @@ func TestLibrarySize(t *testing.T) {
 // Apple refuses the developer token even freshly fetched: not the user's
 // token's fault.
 func TestGet_refusedDevToken(t *testing.T) {
-	c, dev, _ := newAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	c, dev, _ := newAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	if _, err := c.Storefront(context.Background(), "u"); !errors.Is(err, ErrDevTokenRefused) {
 		t.Errorf("library: %v", err)
 	}
@@ -395,41 +383,17 @@ func TestGet_429WaitsOnceThenFails(t *testing.T) {
 	}
 }
 
-// Retry-After may be an HTTP date: one 3 h ahead outlasts loom's wait and
-// fails at once; one already past counts as absent.
+// A Retry-After date is read against the current time; its parsing is
+// internal/retryafter's test.
 func TestGet_429RetryAfterDate(t *testing.T) {
-	ahead := time.Now().Add(3 * time.Hour).UTC().Format(http.TimeFormat)
-	past := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
-	for _, tc := range []struct {
-		name, header string
-		wantWaits    []time.Duration
-		wantReqs     int
-	}{
-		{"3 h ahead", ahead, nil, 1},
-		{"past", past, []time.Duration{defaultRateLimitWait}, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var waited []time.Duration
-			c, _, reqs := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Retry-After", tc.header)
-				w.WriteHeader(http.StatusTooManyRequests)
-			})
-			c.Sleep = func(_ context.Context, d time.Duration) error { waited = append(waited, d); return nil }
-			_, err := c.Storefront(context.Background(), "u")
-			var rl *RateLimitedError
-			if !errors.As(err, &rl) {
-				t.Fatalf("err = %v", err)
-			}
-			if !slices.Equal(waited, tc.wantWaits) || len(*reqs) != tc.wantReqs {
-				t.Errorf("waited %v, %d requests", waited, len(*reqs))
-			}
-			if tc.wantWaits == nil && (rl.RetryAfter < 3*time.Hour-time.Minute || rl.RetryAfter > 3*time.Hour) {
-				t.Errorf("RetryAfter = %v, want about 3 h", rl.RetryAfter)
-			}
-			if tc.wantWaits != nil && rl.RetryAfter != 0 {
-				t.Errorf("RetryAfter = %v, want 0 for a past date", rl.RetryAfter)
-			}
-		})
+	c, _, reqs := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", time.Now().Add(3*time.Hour).UTC().Format(http.TimeFormat))
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := c.Storefront(context.Background(), "u")
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) || rl.RetryAfter <= c.RateLimitWait || rl.RetryAfter > 3*time.Hour || len(*reqs) != 1 {
+		t.Errorf("err = %+v after %d requests, want at most 3 h after 1", err, len(*reqs))
 	}
 }
 

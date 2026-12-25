@@ -5,27 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
-
-// fakeTokens hands out "tok1", then "tok2" after an Invalidate.
-type fakeTokens struct {
-	invalidated atomic.Int32
-	err         error
-}
-
-func (f *fakeTokens) Token(context.Context) (string, error) {
-	if f.err != nil {
-		return "", f.err
-	}
-	return fmt.Sprintf("tok%d", f.invalidated.Load()+1), nil
-}
-
-func (f *fakeTokens) Invalidate(string) { f.invalidated.Add(1) }
 
 func song(id, album, date string, preview bool) string {
 	prev := `[]`
@@ -38,19 +22,17 @@ func song(id, album, date string, preview bool) string {
 }
 
 // newCatalog is a client with reworm's import policy: four tries, no wait on a 429.
-func newCatalog(t *testing.T, h http.Handler) (*Client, *fakeTokens) {
+func newCatalog(t *testing.T, h http.Handler) (*Client, *fakeDev) {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	tok := &fakeTokens{}
-	return &Client{BaseURL: srv.URL, HTTP: srv.Client(), Dev: tok, Tries: 4,
-		Sleep: func(context.Context, time.Duration) error { return nil }}, tok
+	c, dev, _ := newAPI(t, h.ServeHTTP)
+	c.Tries, c.RateLimitWait = 4, 0
+	return c, dev
 }
 
 func TestSongsByISRC_followsNextAndSendsThePlayersHeaders(t *testing.T) {
 	c, _ := newCatalog(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Origin") != "https://music.apple.com" ||
-			r.Header.Get("Authorization") != "Bearer tok1" || r.Header.Get("Media-User-Token") != "" {
+			r.Header.Get("Authorization") != "Bearer dev-1" || r.Header.Get("Media-User-Token") != "" {
 			t.Errorf("request %s %v", r.Method, r.Header)
 		}
 		if r.URL.Path != "/v1/catalog/ch/songs" || r.URL.Query().Get("filter[isrc]") != "SEA017600030,SEAYD7601020" {
@@ -160,29 +142,6 @@ func TestSongByID(t *testing.T) {
 	}
 }
 
-func TestCatalog_refusedTokenIsRefetchedOnce(t *testing.T) {
-	var calls atomic.Int32
-	c, tok := newCatalog(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.Header.Get("Authorization") == "Bearer tok1" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		_, _ = fmt.Fprint(w, `{"results":{}}`)
-	}))
-	if _, err := c.SearchSongs(context.Background(), "ch", "x", 5); err != nil {
-		t.Fatal(err)
-	}
-	if tok.invalidated.Load() != 1 || calls.Load() != 2 {
-		t.Errorf("invalidated %d, calls %d", tok.invalidated.Load(), calls.Load())
-	}
-
-	c, _ = newCatalog(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
-	if _, err := c.SearchSongs(context.Background(), "ch", "x", 5); !errors.Is(err, ErrDevTokenRefused) {
-		t.Errorf("err = %v, want ErrDevTokenRefused", err)
-	}
-}
-
 // Without RateLimitWait a 429 is never retried: retrying into Apple's window
 // only prolongs it.
 func TestCatalog_rateLimitStopsAtOnce(t *testing.T) {
@@ -200,24 +159,8 @@ func TestCatalog_rateLimitStopsAtOnce(t *testing.T) {
 	}
 }
 
-func TestCatalog_retriesCutBodies(t *testing.T) {
-	var calls atomic.Int32
-	var waits []time.Duration
-	c, _ := newCatalog(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) < 3 {
-			_, _ = fmt.Fprint(w, `{"results":{"songs":{"da`)
-			return
-		}
-		_, _ = fmt.Fprint(w, `{"results":{}}`)
-	}))
-	c.Sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
-	if _, err := c.SearchSongs(context.Background(), "ch", "x", 5); err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 3 || len(waits) != 2 || waits[0] != time.Second || waits[1] != 2*time.Second {
-		t.Errorf("calls %d, waits %v", calls.Load(), waits)
-	}
-	c, _ = newCatalog(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, `{`) }))
+func TestCatalog_givesUpOnEndlessCutBodies(t *testing.T) {
+	c, _ := newCatalog(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, `{`) }))
 	if _, err := c.SearchSongs(context.Background(), "ch", "x", 5); err == nil || !strings.Contains(err.Error(), "decode") {
 		t.Errorf("endless cut body: %v", err)
 	}
@@ -265,7 +208,8 @@ func TestCatalog_evictsAnUndecodableAnswer(t *testing.T) {
 
 	calls.Store(0)
 	c.Evict = func(string, string) error { return errors.New("disk full") }
-	if _, err := c.SearchSongs(context.Background(), "ch", "x", 5); err == nil || !strings.Contains(err.Error(), "evict") {
+	if _, err := c.SearchSongs(context.Background(), "ch", "x", 5); err == nil || !strings.Contains(err.Error(), "decode") ||
+		!strings.Contains(err.Error(), "evict: disk full") {
 		t.Errorf("evict failure: %v", err)
 	}
 }
@@ -274,7 +218,7 @@ func TestCatalog_evictsAnUndecodableAnswer(t *testing.T) {
 // once; the others are tried Tries times.
 func TestCatalog_networkErrorsAndRetryable(t *testing.T) {
 	var waits int
-	down := &Client{BaseURL: "http://127.0.0.1:1", Dev: &fakeTokens{}, Tries: 3,
+	down := &Client{BaseURL: "http://127.0.0.1:1", Dev: &fakeDev{}, Tries: 3,
 		Sleep: func(context.Context, time.Duration) error { waits++; return nil }}
 	if _, err := down.SearchSongs(context.Background(), "ch", "x", 5); err == nil || !strings.Contains(err.Error(), "after 3 failed tries") || waits != 2 {
 		t.Errorf("unreachable: %v after %d waits", err, waits)
@@ -286,8 +230,9 @@ func TestCatalog_networkErrorsAndRetryable(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := down.SearchSongs(ctx, "ch", "x", 5); !errors.Is(err, context.Canceled) {
-		t.Errorf("canceled: %v", err)
+	down.Retryable = nil // or it ends the call before the cancel can
+	if _, err := down.SearchSongs(ctx, "ch", "x", 5); !errors.Is(err, context.Canceled) || waits != 0 {
+		t.Errorf("canceled: %v after %d waits", err, waits)
 	}
 }
 

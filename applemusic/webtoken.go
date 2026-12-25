@@ -170,7 +170,7 @@ func (s *Source) refresh(ctx context.Context, now time.Time, done chan struct{})
 	s.inflight = nil
 	onNew := s.OnNew
 	s.mu.Unlock()
-	// Before the waiters go on: a caller sees the new token only once it is kept.
+	// Before the waiters go on: they see the new token only once it is kept.
 	if report && onNew != nil {
 		onNew(t)
 	}

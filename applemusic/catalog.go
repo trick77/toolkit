@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// maxSongPages bounds one song list: Apple pages filter[isrc] at 25, a hit
-// song has a few pages of compilations.
+// maxSongPages bounds the pages read of one song list, in practice an album's
+// tracks: an ISRC lookup sends no next link (see SongsByISRC).
 const maxSongPages = 8
 
 // Song is one catalog song with what matching it needs (reworm's import).
@@ -148,14 +148,7 @@ func (c *Client) SearchAlbums(ctx context.Context, storefront, term string, limi
 	var body struct {
 		Results struct {
 			Albums struct {
-				Data []struct {
-					ID         string `json:"id"`
-					Attributes struct {
-						Name        string `json:"name"`
-						ArtistName  string `json:"artistName"`
-						ReleaseDate string `json:"releaseDate"`
-					} `json:"attributes"`
-				} `json:"data"`
+				Data []resource `json:"data"`
 			} `json:"albums"`
 		} `json:"results"`
 	}

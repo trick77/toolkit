@@ -53,16 +53,7 @@ func TestRecentlyPlayed_pagesAtThirtyAndSkipsNamelessItems(t *testing.T) {
 }
 
 func TestRecentlyPlayed_capsAtMaxRecent(t *testing.T) {
-	c, _, _ := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		var b strings.Builder
-		for i := range recentPageSize {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			fmt.Fprintf(&b, `{"id":"%d","type":"songs","attributes":{"name":"n"}}`, i)
-		}
-		_, _ = fmt.Fprintf(w, `{"next":"%s?offset=1","data":[%s]}`, r.URL.Path, b.String())
-	})
+	c, _, _ := newAPI(t, endless(recentPageSize))
 	got, err := c.RecentlyPlayed(context.Background(), "u")
 	if err != nil || len(got) != MaxRecent {
 		t.Fatalf("%d items, %v", len(got), err)
