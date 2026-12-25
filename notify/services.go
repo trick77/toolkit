@@ -67,9 +67,9 @@ func locateQuery(raw string) (service types.Service, query url.Values, err error
 	if err != nil {
 		return nil, nil, errInvalid
 	}
-	// A trailing empty fragment parses as none, so a "#" that belongs to the
-	// value would silently vanish.
-	if _, frag, ok := strings.Cut(raw, "#"); ok && frag == "" {
+	// None of the services reads a fragment: a "#" that belongs to a value
+	// (it goes in as %23) would silently cut it there.
+	if strings.Contains(raw, "#") {
 		return nil, nil, errInvalid
 	}
 	query = u.Query()
