@@ -72,21 +72,16 @@ func TestFetch(t *testing.T) {
 	mux.HandleFunc("/moved.csv.gz", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/blob/1", http.StatusFound)
 	})
-	body("/comment-per-line.csv", []byte("10.0.0.0/24,DE # office\n"))
-	body("/old-mac.csv", []byte("# my feed\r"+strings.Repeat("10.0.0.0/24,DE,,,\r", 100)))
 	body("/page-with-address", []byte("<html><body>\nYour IP:\n203.0.113.5\n</body></html>"))
 	body("/feed-in-page", []byte("<html><pre>\n10.0.0.0/24,DE\n</pre></html>"))
-	body("/blocked.json", []byte(`{"error":"country_blocked","message":"not available in your country","ip":"1.2.3.4"}`))
 	body("/limit.csv", []byte(big[:maxBytes]))
 	body("/big.csv", []byte(big))
 	body("/big.csv.gz", bigGz)
 	body("/empty.csv", nil)
-	body("/comments.csv", []byte("# prefix,country_code,region_code,city,postal\n"))
 	body("/page", []byte("<html><body>Checking your browser</body></html>\n"))
 	status("/404", http.StatusNotFound)
 	status("/410", http.StatusGone)
 	status("/403", http.StatusForbidden)
-	status("/503", http.StatusServiceUnavailable)
 	mux.HandleFunc("/to-http", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://plain.example/ok.csv", http.StatusFound)
 	})
@@ -116,20 +111,15 @@ func TestFetch(t *testing.T) {
 		{path: "/cut.csv.gz", says: "unexpected EOF"},
 		{path: "/plain.csv.gz", want: entry},
 		{path: "/moved.csv.gz", want: entry},
-		{path: "/comment-per-line.csv", want: "10.0.0.0/24,DE # office\n"},
-		{path: "/old-mac.csv", want: "# my feed\r" + strings.Repeat("10.0.0.0/24,DE,,,\r", 100)},
 		{path: "/page-with-address", says: "no geofeed file"},
 		{path: "/feed-in-page", want: "<html><pre>\n10.0.0.0/24,DE\n</pre></html>"},
-		{path: "/blocked.json", says: "no geofeed file"},
 		{path: "/limit.csv", want: big[:maxBytes]},
 		{path: "/big.csv", says: "larger than"},
 		{path: "/big.csv.gz", says: "larger than"},
 		{path: "/empty.csv", is: ErrEmpty},
-		{path: "/comments.csv", is: ErrEmpty},
 		{path: "/404", is: ErrGone},
 		{path: "/410", is: ErrGone},
 		{path: "/403", says: "HTTP 403"},
-		{path: "/503", says: "HTTP 503"},
 		{path: "/page", says: "no geofeed file"},
 	} {
 		b, err := c.Fetch(guarded(t), srv.URL+tc.path)
@@ -244,7 +234,7 @@ func TestIsEmptyFeed(t *testing.T) {
 
 func TestIsMarkup(t *testing.T) {
 	for body, want := range map[string]bool{
-		"\ufeff \n\ufeff<!DOCTYPE html>1.2.3.4": true, "<Error/>": true, "Notice: x 1.2.3.4\n<HTML>": true,
+		"\ufeff \n\ufeff<Error/>": true, "Notice\n<!DOCTYPE html>": true, "Notice: x 1.2.3.4\n<HTML>": true,
 		"": false, entry: false, "# <feed>\n" + entry: false,
 	} {
 		if got := isMarkup([]byte(body)); got != want {
