@@ -118,8 +118,9 @@ returned text is what streamed: everything from the first marker on is gone.
 **Shows what the endpoint really sent.** `NewSpoolTransport(dir, next, skip)` is
 an `http.RoundTripper` that writes every response — status line, headers, body
 as read, a truncated stream included — to one `.http` file per call. Hand it to
-`Config.HTTPClient` while diagnosing; `skip` keeps a request the caller promised
-to keep ephemeral off disk.
+`Config.HTTPClient` while diagnosing, with a `CheckRedirect` that returns
+`http.ErrUseLastResponse`: only the default client refuses redirects by itself.
+`skip` keeps a request the caller promised to keep ephemeral off disk.
 
 **Handles the stream cases that bite.** Separate header / idle / whole-call
 bounds, and a failure says which one fired. Completion is asserted by `[DONE]` or

@@ -3,7 +3,6 @@ package llmwire
 import (
 	"bytes"
 	_ "embed"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -366,12 +365,7 @@ func (pv Provider) validate() error {
 func validateBaseURL(raw string, allowLoopbackHTTP bool) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		// The *url.Error quotes the input, userinfo and all; only its cause prints.
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
-			err = uerr.Err
-		}
-		return fmt.Errorf("base_url does not parse: %w", err)
+		return fmt.Errorf("base_url does not parse: %w", urlCause(raw, err))
 	}
 	// The refusals below name the URL without the query and userinfo they reject.
 	raw = RedactURL(raw)
