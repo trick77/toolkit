@@ -48,8 +48,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, []Wa
 
 	// Captured BEFORE the request, and carried into pricing: which instant bills
 	// is unspecified by both vendors, so llmwire uses request start and records
-	// what it used. Taking it afterwards would attribute a call that straddles an
-	// off-peak boundary to the wrong window.
+	// what it used.
 	at := c.now()
 
 	raw, hdr, timing, err := c.rawCall(ctx, http.MethodPost, pl.route(), body)

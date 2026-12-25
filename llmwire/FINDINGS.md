@@ -821,7 +821,7 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
   third-party doc's 1.00/3.00). What a credit invoice actually charges is still
   unknown and is now deliberately out of scope.
 - **Whether off-peak multipliers apply to the USD lane** as well as to credit
-  burn. Both vendors document them as credit coefficients.
+  burn. Both vendors document them as credit coefficients, so llmwire prices none.
 - **Whether inline tool markup can still appear at all.** Neither probe
   reproduced it, but neither reproduced loom's exact conditions either: a long,
   tool-saturated history in production. Recovery is on for the MiMo profiles;

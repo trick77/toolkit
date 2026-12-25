@@ -187,71 +187,6 @@ func TestCost_ZeroValueIsUnpriced(t *testing.T) {
 	}
 }
 
-// Windows are half-open [from, to) in the provider's OWN zone. No profile ships
-// one, so the machinery is exercised on a synthetic block — see the shipped-rate
-// test for why none is attached.
-func TestPrice_WindowBoundaries(t *testing.T) {
-	doc := `profiles:
-  - id: w
-    wire_model_id: w
-    max_tokens_param: max_tokens
-    verified: source-derived
-    cost:
-      input: 1.0
-      cache_read: 0
-      cache_write: 0
-      output: 0
-      windows:
-        - name: peak
-          zone: Asia/Singapore
-          days: [Mon, Tue, Wed, Thu, Fri]
-          from: "14:00"
-          to: "18:00"
-          multiplier_permille: 1000
-      outside_windows_permille: 500
-      source_url: https://vendor.example/pricing
-      verified_on: 2026-09-12
-`
-	sg, err := time.LoadLocation("Asia/Singapore")
-	if err != nil {
-		t.Fatalf("no tzdata: %v", err)
-	}
-	// 2026-09-11 is a Friday, 2026-09-12 a Saturday.
-	for _, tc := range []struct {
-		name       string
-		at         time.Time
-		wantWindow string
-		wantNano   int64
-	}{
-		{"Friday 17:59 is inside", time.Date(2026, 9, 11, 17, 59, 0, 0, sg), "peak", 1_000_000_000},
-		{"Friday 18:00 is outside", time.Date(2026, 9, 11, 18, 0, 0, 0, sg), "", 500_000_000},
-		{"Friday 14:00 is inside", time.Date(2026, 9, 11, 14, 0, 0, 0, sg), "peak", 1_000_000_000},
-		{"Saturday afternoon is outside", time.Date(2026, 9, 12, 15, 0, 0, 0, sg), "", 500_000_000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			u := Usage{
-				Input:  InputTokens{Total: i64(1_000_000), NoCache: i64(1_000_000)},
-				Output: OutputTokens{Total: i64(0)},
-			}
-			cost, _ := priceWith(t, doc, "w", u, tc.at)
-			if cost.Window != tc.wantWindow {
-				t.Errorf("window = %q, want %q", cost.Window, tc.wantWindow)
-			}
-			if cost.NanoUSD != tc.wantNano {
-				t.Errorf("cost = %d, want %d", cost.NanoUSD, tc.wantNano)
-			}
-		})
-	}
-
-	// The same instant, expressed in UTC, must select the same window: the rule is
-	// evaluated in the provider's zone, not the caller's.
-	utc := time.Date(2026, 9, 11, 17, 59, 0, 0, sg).UTC()
-	u := Usage{Input: InputTokens{Total: i64(1_000_000), NoCache: i64(1_000_000)}, Output: OutputTokens{Total: i64(0)}}
-	if cost, _ := priceWith(t, doc, "w", u, utc); cost.Window != "peak" {
-		t.Errorf("the same instant in UTC selected %q, want peak", cost.Window)
-	}
-}
-
 // A tier is selected by the prompt's TOTAL, cached tokens included, and applies to
 // the whole call.
 func TestPrice_TierThreshold(t *testing.T) {
@@ -540,8 +475,7 @@ func TestPrice_UnknownGatewayLoadsAndIsUnpriced(t *testing.T) {
 	}
 }
 
-// AppliedAt records the instant that chose the window, even when no window
-// applied and even when the call could not be priced at all.
+// AppliedAt is recorded even when the call could not be priced at all.
 func TestPrice_AppliedAtIsAlwaysRecorded(t *testing.T) {
 	at := time.Date(2026, 9, 12, 8, 30, 0, 0, time.UTC)
 	cost, _ := priceWith(t, pricedChat, "m", usageOf(10, 0, 10), at)

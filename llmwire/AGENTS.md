@@ -78,7 +78,7 @@ downgrade. Fully resolved at load: no call-site defaults.
   body, so with `include_cost_in_streaming_usage` OFF (the default) a clean
   stream recorded `Reported 0`, a free call to every budget cap. `usage.cost`
   or `Unpriced`.
-- **No off-peak window ships attached**: vendors document them against credit burn,
+- **Off-peak rates are not modelled**: vendors document them against credit burn,
   not USD.
 
 ## Secrets

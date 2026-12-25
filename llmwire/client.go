@@ -96,11 +96,9 @@ type Config struct {
 	// x-api-key and Headers to wherever a Location points.
 	HTTPClient *http.Client
 
-	// Now is the clock, injectable because cost depends on wall-clock time on
-	// endpoints with off-peak pricing, and a test that only passes during a
-	// particular local window is worse than no test. Defaults to time.Now.
-	// It is also the clock behind Timing and MaxCommentGap, so a fixed clock
-	// pinned for pricing reports every duration as zero.
+	// Now is the clock behind Cost.AppliedAt, Timing and MaxCommentGap,
+	// injectable for tests; a fixed clock reports every duration as zero.
+	// Defaults to time.Now.
 	Now func() time.Time
 
 	// Lookup is where FromEnv reads a profile's endpoint variables from. Nil

@@ -62,7 +62,7 @@ func TestStream_WarningsAreRaceFreeWhilePolled(t *testing.T) {
 // an error at read time.
 func TestCost_RoundTripsThroughJSON(t *testing.T) {
 	for _, want := range []CostProvenance{Unpriced, FromTable, Reported} {
-		in := Cost{NanoUSD: 42, Provenance: want, AppliedAt: time.Unix(0, 0).UTC(), Window: "peak"}
+		in := Cost{NanoUSD: 42, Provenance: want, AppliedAt: time.Unix(0, 0).UTC(), Tier: "long"}
 		raw, err := json.Marshal(in)
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
@@ -71,7 +71,7 @@ func TestCost_RoundTripsThroughJSON(t *testing.T) {
 		if err := json.Unmarshal(raw, &out); err != nil {
 			t.Fatalf("unmarshal %s: %v", raw, err)
 		}
-		if out.Provenance != want || out.NanoUSD != 42 || out.Window != "peak" {
+		if out.Provenance != want || out.NanoUSD != 42 || out.Tier != "long" {
 			t.Errorf("round trip of %v gave %+v", want, out)
 		}
 	}
@@ -102,28 +102,6 @@ func TestRate_HugeIntegerPartIsRefused(t *testing.T) {
 		t.Fatal("a rate too large for nano-USD should fail the load")
 	}
 	if !strings.Contains(err.Error(), "too large") {
-		t.Errorf("error = %v", err)
-	}
-}
-
-// Two windows in different zones can both match the same instant, so "the first
-// matching window" would be a document-order accident. One block is one vendor's
-// schedule, so mixed zones are refused.
-func TestCostBlock_MixedZonesAreRefused(t *testing.T) {
-	doc := chatHead + `    cost:
-      input: 1.0
-      cache_read: 0
-      cache_write: 0
-      output: 0
-      windows:
-        - {name: sg, zone: Asia/Singapore, from: "14:00", to: "18:00", multiplier_permille: 500}
-        - {name: cn, zone: Asia/Shanghai, from: "00:00", to: "08:00", multiplier_permille: 800}
-` + goodProvenance
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("windows in two zones should fail the load")
-	}
-	if !strings.Contains(err.Error(), "different zones") {
 		t.Errorf("error = %v", err)
 	}
 }

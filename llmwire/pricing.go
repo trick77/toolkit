@@ -11,14 +11,6 @@ import (
 	"strings"
 	"time"
 
-	// Embeds the IANA timezone database. Off-peak windows are evaluated in the
-	// provider's own zone, and LoadLocation fails on an image that carries no
-	// tzdata — a scratch container. Without this import that failure would turn
-	// a priced call into an unpriced one on some deployments and not others,
-	// which is the least debuggable kind of difference. Stdlib, so the
-	// one-dependency rule is untouched; the cost is roughly 450KB of binary.
-	_ "time/tzdata"
-
 	"go.yaml.in/yaml/v3"
 )
 
@@ -59,10 +51,9 @@ type Cost struct {
 	// AppliedAt is the clock value captured at REQUEST START. Which instant bills
 	// is unspecified by both vendors, so this records the one that was used.
 	AppliedAt time.Time `json:"applied_at,omitzero"`
-	// Window and Tier name the multipliers that applied, empty when none did.
-	// Always empty under Reported: a gateway's figure is already final.
-	Window string `json:"window,omitempty"`
-	Tier   string `json:"tier,omitempty"`
+	// Tier names the surcharge that applied, empty when none did. Always empty
+	// under Reported: a gateway's figure is already final.
+	Tier string `json:"tier,omitempty"`
 }
 
 // CostProvenance says where a figure came from. There is no unit here: every
@@ -250,13 +241,6 @@ type CostBlock struct {
 
 	// Tiers raise the rate for a large prompt. Selected by the request.
 	Tiers []CostTier `yaml:"tiers"`
-	// Windows move it by wall-clock time, in the provider's own zone. None ships
-	// attached today — see the note on glm-5.3-flash in profiles.yaml.
-	Windows []CostWindow `yaml:"windows"`
-	// OutsideWindowsPermille applies when no window matches. Defaults to 1000
-	// (the list rate) at load, because both vendors express the rule as "peak is
-	// list, everything else is cheaper".
-	OutsideWindowsPermille int32 `yaml:"outside_windows_permille"`
 
 	// SourceURL and VerifiedOn are mandatory. Two models in this registry have
 	// prices differing by 2x between the vendor's page and a published
@@ -292,34 +276,7 @@ func (t CostTier) outputPermille() int32 {
 	return t.MultiplierPermille
 }
 
-// CostWindow is a wall-clock multiplier in the provider's own timezone.
-type CostWindow struct {
-	Name string `yaml:"name"`
-	// Zone is an IANA name, e.g. Asia/Singapore. Resolved at load, so a bad zone
-	// fails the load and pricing never fails at call time.
-	Zone string `yaml:"zone"`
-	// Days are Mon..Sun; empty means every day.
-	Days []string `yaml:"days"`
-	// From is inclusive, To is EXCLUSIVE, both "HH:MM". No midnight wrap:
-	// express that as two windows, so "which window applied" stays answerable.
-	From               string `yaml:"from"`
-	To                 string `yaml:"to"`
-	MultiplierPermille int32  `yaml:"multiplier_permille"`
-
-	// Resolved at load.
-	loc     *time.Location
-	days    [7]bool
-	fromMin int
-	toMin   int
-}
-
-var weekdayNames = map[string]time.Weekday{
-	"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday,
-	"wed": time.Wednesday, "thu": time.Thursday, "fri": time.Friday,
-	"sat": time.Saturday,
-}
-
-// validate resolves and checks a cost block. Called from Profile.validate, so a
+// validate checks a cost block. Called from Profile.validate, so a
 // malformed rate fails `go test` rather than a production invoice.
 func (b *CostBlock) validate(p Profile) error {
 	bad := func(format string, args ...any) error {
@@ -389,10 +346,7 @@ func (b *CostBlock) validate(p Profile) error {
 		}
 	}
 
-	if err := b.validateTiers(bad); err != nil {
-		return err
-	}
-	return b.validateWindows(bad)
+	return b.validateTiers(bad)
 }
 
 func (b *CostBlock) validateTiers(bad func(string, ...any) error) error {
@@ -419,92 +373,6 @@ func (b *CostBlock) validateTiers(bad func(string, ...any) error) error {
 		}
 		seenName[t.Name] = true
 		seenThreshold[t.MinInputTokens] = true
-	}
-	return nil
-}
-
-func (b *CostBlock) validateWindows(bad func(string, ...any) error) error {
-	seenName := map[string]bool{}
-	for i := range b.Windows {
-		w := &b.Windows[i]
-		if w.Name == "" {
-			return bad("window #%d has no name; Cost.Window reports it", i)
-		}
-		if seenName[w.Name] {
-			return bad("duplicate window name %q", w.Name)
-		}
-		seenName[w.Name] = true
-		if w.Zone == "" {
-			return bad("window %q has no zone; a wall-clock rule without a timezone is ambiguous", w.Name)
-		}
-		loc, err := time.LoadLocation(w.Zone)
-		if err != nil {
-			return bad("window %q zone %q: %v", w.Name, w.Zone, err)
-		}
-		w.loc = loc
-		if w.MultiplierPermille <= 0 {
-			return bad("window %q needs a positive multiplier_permille", w.Name)
-		}
-		if w.fromMin, err = parseClock(w.From); err != nil {
-			return bad("window %q from: %v", w.Name, err)
-		}
-		if w.toMin, err = parseClock(w.To); err != nil {
-			return bad("window %q to: %v", w.Name, err)
-		}
-		if w.fromMin >= w.toMin {
-			return bad("window %q runs %s to %s; from must be before to, and a window crossing "+
-				"midnight is written as two windows", w.Name, w.From, w.To)
-		}
-		for _, d := range w.Days {
-			wd, ok := weekdayNames[strings.ToLower(d)]
-			if !ok {
-				return bad("window %q day %q is not Mon..Sun", w.Name, d)
-			}
-			w.days[wd] = true
-		}
-		if len(w.Days) == 0 {
-			for d := range w.days {
-				w.days[d] = true
-			}
-		}
-	}
-	// One zone per block. A cost block belongs to one vendor, and comparing clock
-	// ranges across zones would need every pair mapped onto a common timeline — so
-	// instead of an overlap check that silently skips the cross-zone pairs (leaving
-	// "the first match" a document-order accident for exactly those), mixing zones
-	// is refused outright.
-	for i := range b.Windows {
-		if b.Windows[i].Zone != b.Windows[0].Zone {
-			return bad("windows %q and %q are in different zones (%s, %s); one cost block is one "+
-				"vendor's schedule, and clock ranges in different zones cannot be compared for "+
-				"overlap", b.Windows[0].Name, b.Windows[i].Name, b.Windows[0].Zone, b.Windows[i].Zone)
-		}
-	}
-	// Overlaps are refused so "the first matching window" is a deterministic
-	// rule rather than a document-order accident.
-	for i := range b.Windows {
-		for j := i + 1; j < len(b.Windows); j++ {
-			a, c := &b.Windows[i], &b.Windows[j]
-			if a.fromMin >= c.toMin || c.fromMin >= a.toMin {
-				continue
-			}
-			for d := 0; d < 7; d++ {
-				if a.days[d] && c.days[d] {
-					return bad("windows %q and %q overlap in %s", a.Name, c.Name, a.Zone)
-				}
-			}
-		}
-	}
-
-	if b.OutsideWindowsPermille < 0 {
-		return bad("outside_windows_permille is negative")
-	}
-	if b.OutsideWindowsPermille == 0 {
-		b.OutsideWindowsPermille = 1000
-	}
-	if len(b.Windows) == 0 && b.OutsideWindowsPermille != 1000 {
-		return bad("outside_windows_permille is set but no window is defined, which makes it an " +
-			"unconditional multiplier; put that in the lane rates instead")
 	}
 	return nil
 }
@@ -575,12 +443,12 @@ func priceCall(p *Profile, u Usage, hdr http.Header, status int, at time.Time) (
 	// Output.Reasoning as well would double-count every call these models make.
 	//
 	// Summed in big.Int, exactly once. The intermediate is tokens x
-	// nano-per-million x permille x permille, which for a million-token prompt at
-	// a dollar per million runs to 1e21 — twenty times past int64. Rounding each
-	// lane to nano first would fit, but it would round four times instead of once
-	// and over-report every call by up to four nano.
+	// nano-per-million x permille, which for a million-token prompt at ten
+	// dollars per million runs to 1e19, past int64. Rounding each lane to nano
+	// first would fit, but it would round four times instead of once and
+	// over-report every call by up to four nano.
 	// The tier multiplies the input side and the output side separately, since
-	// a tier may weigh them differently; the window then scales the sum.
+	// a tier may weigh them differently.
 	in, out := new(big.Int), new(big.Int)
 	addLane(in, u.Input.NoCache, b.Input)
 	addLane(in, u.Input.CacheRead, b.CacheRead)
@@ -588,16 +456,13 @@ func priceCall(p *Profile, u Usage, hdr http.Header, status int, at time.Time) (
 	addLane(out, u.Output.Total, b.Output)
 
 	tier, inPermille, outPermille := b.selectTier(*u.Input.Total)
-	window, windowPermille := b.selectWindow(at)
 	in.Mul(in, big.NewInt(int64(inPermille)))
 	out.Mul(out, big.NewInt(int64(outPermille)))
-	scaled := new(big.Int).Add(in, out)
-	scaled.Mul(scaled, big.NewInt(int64(windowPermille)))
 
 	// ONE rounding site, on the summed total, rounding UP so llmwire never
-	// under-reports. The divisor is the three scales the numerator carries: a
-	// million tokens per rate, and a thousand per multiplier, twice.
-	nano, err := ceilDivBig(scaled, big.NewInt(1_000_000*1_000*1_000))
+	// under-reports. The divisor is the two scales the numerator carries: a
+	// million tokens per rate, and a thousand for the tier.
+	nano, err := ceilDivBig(in.Add(in, out), big.NewInt(1_000_000*1_000))
 	if err != nil {
 		return unpriced("model %q: the call is too large to price: %v", p.ID, err)
 	}
@@ -606,7 +471,6 @@ func priceCall(p *Profile, u Usage, hdr http.Header, status int, at time.Time) (
 		NanoUSD:    nano,
 		Provenance: FromTable,
 		AppliedAt:  at,
-		Window:     window,
 		Tier:       tier,
 	}
 	if u.cacheOverflow {
@@ -663,28 +527,6 @@ func (b *CostBlock) selectTier(inputTotal int64) (name string, in, out int32) {
 		}
 	}
 	return name, in, out
-}
-
-// selectWindow evaluates the instant in each window's OWN zone.
-//
-// Half-open [from, to): 17:59 is inside a window ending at 18:00 and 18:00 is
-// not. Overlaps are refused at load, so "the first match" is deterministic rather
-// than a document-order accident.
-func (b *CostBlock) selectWindow(at time.Time) (string, int32) {
-	for _, w := range b.Windows {
-		local := at.In(w.loc)
-		if !w.days[local.Weekday()] {
-			continue
-		}
-		minute := local.Hour()*60 + local.Minute()
-		if minute >= w.fromMin && minute < w.toMin {
-			return w.Name, w.MultiplierPermille
-		}
-	}
-	if len(b.Windows) == 0 {
-		return "", 1000
-	}
-	return "", b.OutsideWindowsPermille
 }
 
 // litellmCostHeader carries the gateway's own per-call spend.
@@ -822,17 +664,7 @@ func parseReportedCost(s string) (int64, error) {
 	return nano, nil
 }
 
-// parseClock reads "HH:MM" into minutes since midnight.
-func parseClock(s string) (int, error) {
-	t, err := time.Parse("15:04", s)
-	if err != nil {
-		return 0, fmt.Errorf("%q is not HH:MM", s)
-	}
-	return t.Hour()*60 + t.Minute(), nil
-}
-
-// clone deep-copies a cost block. The resolved *time.Location is immutable and
-// is shared rather than copied.
+// clone deep-copies a cost block.
 func (b *CostBlock) clone() *CostBlock {
 	if b == nil {
 		return nil
@@ -843,6 +675,5 @@ func (b *CostBlock) clone() *CostBlock {
 	out.CacheWrite = copyPtr(b.CacheWrite)
 	out.Output = copyPtr(b.Output)
 	out.Tiers = append([]CostTier(nil), b.Tiers...)
-	out.Windows = append([]CostWindow(nil), b.Windows...)
 	return &out
 }

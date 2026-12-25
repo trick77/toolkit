@@ -108,9 +108,6 @@ func (c *Client) logCall(s callSummary) {
 		"cost_usd", usdString(u.Cost.NanoUSD),
 		"cost_provenance", u.Cost.Provenance.String(),
 	)
-	if u.Cost.Window != "" {
-		attrs = append(attrs, "cost_window", u.Cost.Window)
-	}
 	if u.Cost.Tier != "" {
 		attrs = append(attrs, "cost_tier", u.Cost.Tier)
 	}
