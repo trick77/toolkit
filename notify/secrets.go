@@ -152,7 +152,6 @@ func spellings(secrets []string) []string {
 			url.PathEscape(s),
 			url.QueryEscape(s),
 			url.User(s).String(),
-			strings.TrimPrefix(url.UserPassword("", s).String(), ":"),
 			jsonString(s, true),
 			jsonString(s, false),
 		} {

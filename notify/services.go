@@ -4,8 +4,9 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/telegram"
@@ -35,12 +36,7 @@ var services = map[string]func() types.Service{
 // Schemes are the services a channel URL may name, sorted. A composite
 // scheme ("generic+https") names its first part.
 func Schemes() []string {
-	out := make([]string, 0, len(services))
-	for s := range services {
-		out = append(out, s)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(services))
 }
 
 var (

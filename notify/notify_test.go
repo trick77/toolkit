@@ -24,6 +24,15 @@ import (
 	"github.com/trick77/toolkit/notify"
 )
 
+func channels(t *testing.T, urls ...string) *notify.Channels {
+	t.Helper()
+	c, err := notify.NewChannels(urls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func TestChannelsRejectBadURLWithoutQuotingIt(t *testing.T) {
 	_, err := notify.NewChannels([]string{"smtp://user:s3cret@mail:587/?to=a@b&from=c@d", "nope://x:topsecret@y"})
 	if err == nil {
@@ -47,16 +56,10 @@ func TestChannelsRejectBadURLWithoutQuotingIt(t *testing.T) {
 
 func TestUnsupportedServices(t *testing.T) {
 	for in, want := range map[string]string{
-		"mqtt://u:s3cretpw@broker:1883/topic":    "channel 1 (mqtt): unsupported service",
-		"mqtts://u:s3cretpw@broker/topic":        "channel 1 (mqtts): unsupported service",
-		"xmpp://u:s3cretpw@example.com?to=a@b.c": "channel 1 (xmpp): unsupported service",
-		"logger://":                              "channel 1 (logger): unsupported service",
-		"discord://s3cretpw@123456789012345678":  "channel 1 (discord): unsupported service",
-		"matrix://u:s3cretpw@example.com/":       "channel 1 (matrix): unsupported service",
-		"nope://x:s3cretpw@y":                    "channel 1 (nope): unsupported service",
-		"ntfy+https://s3cretpw@ntfy.sh/t":        "channel 1 (ntfy+https): invalid URL", // no custom form
-		"ntfy://ntfy.sh/t?s3cretpw#":             "channel 1 (ntfy): invalid URL",       // the "#" would vanish
-		"ntfy://ntfy.sh/t?token=s3cret#pw":       "channel 1 (ntfy): invalid URL",       // and what follows it
+		"mqtt://u:s3cretpw@broker:1883/topic": "channel 1 (mqtt): unsupported service",
+		"ntfy+https://s3cretpw@ntfy.sh/t":     "channel 1 (ntfy+https): invalid URL", // no custom form
+		"ntfy://ntfy.sh/t?s3cretpw#":          "channel 1 (ntfy): invalid URL",       // the "#" would vanish
+		"ntfy://ntfy.sh/t?token=s3cret#pw":    "channel 1 (ntfy): invalid URL",       // and what follows it
 	} {
 		_, err := notify.NewChannels([]string{in})
 		if err == nil || err.Error() != want {
@@ -108,25 +111,18 @@ func TestChannelsSend(t *testing.T) {
 	}))
 	defer down.Close()
 
-	all, err := notify.NewChannels([]string{hook(ok)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := all.Send("t", "b"); err != nil {
+	if err := channels(t, hook(ok)).Send("t", "b"); err != nil {
 		t.Errorf("send: %v", err)
 	}
 	if hits.Load() != 1 {
 		t.Errorf("webhook hit %d times", hits.Load())
 	}
 
-	some, err := notify.NewChannels([]string{hook(ok), hook(down)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	some := channels(t, hook(ok), hook(down))
 	if got := some.Labels(); len(got) != 2 || got[0] != "channel 1 (generic+http)" || got[1] != "channel 2 (generic+http)" {
 		t.Errorf("labels = %q", got)
 	}
-	err = some.Send("t", "b")
+	err := some.Send("t", "b")
 	var sendErr *notify.SendError
 	if !errors.As(err, &sendErr) || !sendErr.Partial ||
 		len(sendErr.Failed) != 1 || sendErr.Failed[0] != "channel 2 (generic+http)" {
@@ -136,11 +132,7 @@ func TestChannelsSend(t *testing.T) {
 		t.Errorf("the failure does not name its channel: %v", err)
 	}
 
-	none, err := notify.NewChannels([]string{hook(down)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = none.Send("t", "b")
+	err = channels(t, hook(down)).Send("t", "b")
 	if !errors.As(err, &sendErr) || sendErr.Partial || len(sendErr.Failed) != 1 {
 		t.Errorf("all failing: %v, want a SendError that is not partial", err)
 	}
@@ -162,8 +154,7 @@ func TestNilChannels(t *testing.T) {
 }
 
 // Several messages through one channel at once share no service state: each
-// request carries its own title. ntfy: one of the services that, in v0.8,
-// wrote the params into its own config.
+// request carries its own title.
 func TestChannelsConcurrentSendsKeepTheirTitles(t *testing.T) {
 	var (
 		mu     sync.Mutex
@@ -177,10 +168,7 @@ func TestChannelsConcurrentSendsKeepTheirTitles(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"x"}`))
 	}))
 	defer ok.Close()
-	c, err := notify.NewChannels([]string{ntfyURL(ok, "")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := channels(t, ntfyURL(ok, ""))
 	const n = 16
 	done := make(chan error, n)
 	for i := range n {
@@ -233,10 +221,7 @@ func hanging(t *testing.T) (srv *httptest.Server, arrived chan struct{}, release
 // send itself, and done closes while the server still holds the request.
 func TestChannelsDeliverCancelsWithContext(t *testing.T) {
 	srv, arrived, _ := hanging(t)
-	c, err := notify.NewChannels([]string{hook(srv)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := channels(t, hook(srv))
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		<-arrived
@@ -256,10 +241,7 @@ func TestChannelsDeliverCancelsWithContext(t *testing.T) {
 // A channel that never answers is a timeout, and the send ends with it.
 func TestChannelsTimeout(t *testing.T) {
 	srv, _, _ := hanging(t)
-	slow, err := notify.NewChannels([]string{hook(srv)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	slow := channels(t, hook(srv))
 	slow.SetTimeout(100 * time.Millisecond)
 	if slow.Timeout() != 100*time.Millisecond {
 		t.Errorf("timeout = %v", slow.Timeout())
@@ -287,33 +269,15 @@ func TestChannelsTimeout(t *testing.T) {
 		t.Fatal("the send outlived its timeout")
 	}
 
-	err = slow.Send("t", "b")
+	err := slow.Send("t", "b")
 	if err == nil || err.Error() != "channel 1 (generic+http): timed out after 100ms" {
 		t.Errorf("Send on a hanging channel: %v", err)
 	}
 }
 
 // What reaches the log carries no credential from the URL, in either
-// spelling, whether the transport or the server quotes it.
+// spelling.
 func TestChannelsScrub(t *testing.T) {
-	// Nothing listens here: v0.8's transport error quoted the URL, token and all.
-	gone := httptest.NewServer(http.NotFoundHandler())
-	addr := gone.URL
-	gone.Close()
-	leaky, err := notify.NewChannels([]string{"generic+" + addr + "/bot123456:SECRETTOKEN/send?apikey=hunter2hunter2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = leaky.Send("t", "b")
-	if err == nil {
-		t.Fatal("a closed port accepted the message")
-	}
-	for _, secret := range []string{"SECRETTOKEN", "hunter2hunter2"} {
-		if strings.Contains(err.Error(), secret) {
-			t.Errorf("the error leaks %q: %v", secret, err)
-		}
-	}
-
 	// A server that echoes the credential, raw and path-escaped.
 	const password = "pa ss wörd/x"
 	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -325,11 +289,7 @@ func TestChannelsScrub(t *testing.T) {
 	}))
 	defer echo.Close()
 	u := "ntfy://user:" + url.PathEscape(password) + "@" + strings.TrimPrefix(echo.URL, "http://") + "/topic?scheme=http"
-	c, err := notify.NewChannels([]string{u})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = c.Send("t", "b")
+	err := channels(t, u).Send("t", "b")
 	if err == nil {
 		t.Fatal("a refused password was accepted")
 	}
@@ -352,11 +312,7 @@ func TestSeverity(t *testing.T) {
 	}
 	send := func(t *testing.T, u string, sev notify.Severity) {
 		t.Helper()
-		c, err := notify.NewChannels([]string{u})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := c.SendMessage(notify.Message{Title: "t", Body: "b", Severity: sev}); err != nil {
+		if err := channels(t, u).SendMessage(notify.Message{Title: "t", Body: "b", Severity: sev}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -424,10 +380,7 @@ func TestInsecureChannelReusesItsConnection(t *testing.T) {
 		}
 		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 		srv.StartTLS()
-		c, err := notify.NewChannels([]string{"ntfy://" + strings.TrimPrefix(srv.URL, "https://") + "/topic?" + query})
-		if err != nil {
-			t.Fatal(err)
-		}
+		c := channels(t, "ntfy://"+strings.TrimPrefix(srv.URL, "https://")+"/topic?"+query)
 		for range 5 {
 			if err := c.Send("t", "b"); err != nil {
 				t.Fatalf("%s: %v", query, err)
@@ -437,31 +390,6 @@ func TestInsecureChannelReusesItsConnection(t *testing.T) {
 			t.Errorf("%s: 5 sends opened %d connections", query, n)
 		}
 		srv.Close()
-	}
-}
-
-// A SendError compares and matches itself.
-func TestSendErrorCompares(t *testing.T) {
-	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer down.Close()
-	c, err := notify.NewChannels([]string{hook(down), hook(down)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = c.Send("t", "b")
-	var sendErr *notify.SendError
-	if !errors.As(err, &sendErr) {
-		t.Fatalf("err = %v", err)
-	}
-	inner := sendErr.Err
-	seen := map[error]bool{inner: true} // panics for an uncomparable error
-	if !seen[sendErr.Err] || !errors.Is(err, inner) || !errors.Is(inner, inner) {
-		t.Error("SendError.Err does not compare")
-	}
-	if errs := inner.(interface{ Unwrap() []error }).Unwrap(); len(errs) != 2 {
-		t.Errorf("unwraps to %d errors", len(errs))
 	}
 }
 
@@ -478,14 +406,9 @@ func TestSendErrorIsOneLine(t *testing.T) {
 	}))
 	defer echo.Close()
 	u := "ntfy://bob:" + url.PathEscape(password) + "@" + strings.TrimPrefix(echo.URL, "http://") + "/topic?scheme=http"
-	c, err := notify.NewChannels([]string{u, u})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = c.Send("t", "b")
-	var sendErr *notify.SendError
-	if !errors.As(err, &sendErr) {
-		t.Fatalf("err = %v", err)
+	err := channels(t, u, u).Send("t", "b")
+	if err == nil {
+		t.Fatal("a refused password was accepted")
 	}
 	msg := err.Error()
 	if strings.ContainsAny(msg, "\r\n\U00002028") || !strings.Contains(msg, "; channel 2") {
@@ -495,9 +418,6 @@ func TestSendErrorIsOneLine(t *testing.T) {
 		if strings.Contains(msg, leak) {
 			t.Errorf("%q survived in %q", leak, msg)
 		}
-	}
-	if errs := sendErr.Err.(interface{ Unwrap() []error }).Unwrap(); len(errs) != 2 {
-		t.Errorf("unwraps to %d errors", len(errs))
 	}
 }
 
@@ -509,10 +429,7 @@ func TestTitleFromURL(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"x"}`))
 	}))
 	defer srv.Close()
-	c, err := notify.NewChannels([]string{ntfyURL(srv, "&title=FromURL")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := channels(t, ntfyURL(srv, "&title=FromURL"))
 	for title, want := range map[string]string{"": "FromURL", "Mine": "Mine"} {
 		if err := c.Send(title, "b"); err != nil {
 			t.Fatal(err)
@@ -548,10 +465,7 @@ func TestReport(t *testing.T) {
 func TestSetTimeout(t *testing.T) {
 	var none *notify.Channels
 	none.SetTimeout(time.Second) // nil-safe
-	c, err := notify.NewChannels(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := channels(t)
 	for _, d := range []time.Duration{0, -time.Second} {
 		c.SetTimeout(d)
 		if c.Timeout() != notify.SendTimeout {

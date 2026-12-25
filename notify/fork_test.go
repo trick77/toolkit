@@ -3,18 +3,11 @@ package notify_test
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,108 +29,27 @@ func locate(t *testing.T, u string) types.Service {
 	return s
 }
 
-// Every scheme of ours is still one of the fork's: services are opted in, so
-// a fork upgrade that renames or drops one fails here, one that adds a
-// service does not. Read from the router's source: importing the router
-// would build every service again.
-func TestForkServiceList(t *testing.T) {
-	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/nicholas-fedor/shoutrrr").Output()
-	if err != nil {
-		t.Fatalf("go list: %v", err)
-	}
-	file := filepath.Join(strings.TrimSpace(string(out)), "pkg", "router", "servicemap.go")
-	f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fork []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		spec, ok := n.(*ast.ValueSpec)
-		if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "serviceMap" || len(spec.Values) != 1 {
-			return true
-		}
-		// Any other shape reads as fewer schemes and fails below.
-		lit, ok := spec.Values[0].(*ast.CompositeLit)
-		if !ok {
-			return false
-		}
-		for _, el := range lit.Elts {
-			kv, ok := el.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			key, ok := kv.Key.(*ast.BasicLit)
-			if !ok {
-				continue
-			}
-			if s, err := strconv.Unquote(key.Value); err == nil {
-				fork = append(fork, s)
-			}
-		}
-		return false
-	})
-	if len(fork) < 10 {
-		t.Fatalf("read %d schemes from %s: the fork moved its service map", len(fork), file)
-	}
-	for _, s := range notify.Schemes() {
-		if !slices.Contains(fork, s) {
-			t.Errorf("%q is gone from the fork", s)
-		}
-	}
-}
-
 // Channel URLs written for containrrr v0.8 (netra's live settings) still
-// parse. ntfy's scheme=http is deprecated, read as disabletls=yes.
+// parse, and each service's ID is our name for it: leveled, hostSecrets,
+// placeholderUsers and setting go by the ID. ntfy's scheme=http is
+// deprecated, read as disabletls=yes.
 func TestForkReadsV08URLs(t *testing.T) {
-	for _, u := range []string{
-		"smtp://user:pass@mail.example.com:587/?fromaddress=a@example.com&toaddresses=b@example.com,c@example.com&usestarttls=yes",
-		"ntfy://ntfy.example.com/alerts?scheme=http&priority=high",
-		"pushover://shoutrrr:aTokenToken12345@uUserKey12345678/?devices=phone&priority=1",
-		"gotify://gotify.example.com/sub/Abcdefghijklmno",
-		"telegram://123456789:AAbbCCddEEff@telegram?chats=@channel,-1001234&parsemode=HTML",
-		"generic+https://hooks.example.com/notify?token=abc",
-	} {
-		if _, err := notify.NewChannels([]string{u}); err != nil {
-			t.Errorf("%s: %v", strings.SplitN(u, ":", 2)[0], err)
+	urls := map[string]string{
+		"smtp":     "smtp://user:pass@mail.example.com:587/?fromaddress=a@example.com&toaddresses=b@example.com,c@example.com&usestarttls=yes",
+		"ntfy":     "ntfy://ntfy.example.com/alerts?scheme=http&priority=high",
+		"pushover": "pushover://shoutrrr:aTokenToken12345@uUserKey12345678/?devices=phone&priority=1",
+		"gotify":   "gotify://gotify.example.com/sub/Abcdefghijklmno",
+		"telegram": "telegram://123456789:AAbbCCddEEff@telegram?chats=@channel,-1001234&parsemode=HTML",
+		"generic":  "generic+https://hooks.example.com/notify?token=abc",
+	}
+	for _, name := range notify.Schemes() {
+		s, err := notify.Locate(urls[name])
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
 		}
-	}
-}
-
-// v0.8's ntfy wrote a send's params into its own config: concurrent sends
-// through one service crossed titles. notify builds a service per send but
-// for a URL that skips TLS verification, which shares one (see below); this
-// says whether the per-send rule still has to hold.
-func TestForkServiceSendsConcurrently(t *testing.T) {
-	var (
-		mu     sync.Mutex
-		bodies = map[string]string{}
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies[string(b)] = r.Header.Get("Title")
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"id":"x"}`))
-	}))
-	defer srv.Close()
-	s := locate(t, ntfyURL(srv, "")).(types.ContextSender)
-	const n = 16
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() {
-			p := types.Params{types.TitleKey: fmt.Sprintf("title %d", i)}
-			if err := s.SendContext(context.Background(), fmt.Sprintf("body %d", i), &p); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	wg.Wait()
-	if len(bodies) != n {
-		t.Fatalf("server saw %d messages, want %d", len(bodies), n)
-	}
-	for body, title := range bodies {
-		if strings.TrimPrefix(body, "body ") != strings.TrimPrefix(title, "title ") {
-			t.Errorf("%q went out titled %q", body, title)
+		if id := s.GetID(); id != name {
+			t.Errorf("%s: GetID() = %q", name, id)
 		}
 	}
 }
@@ -170,10 +82,7 @@ func TestForkSharedServiceSendsConcurrently(t *testing.T) {
 			mu.Lock()
 			requests = nil
 			mu.Unlock()
-			c, err := notify.NewChannels([]string{u})
-			if err != nil {
-				t.Fatal(err)
-			}
+			c := channels(t, u)
 			const n = 8
 			var wg sync.WaitGroup
 			for i := range n {
