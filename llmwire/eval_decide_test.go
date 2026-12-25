@@ -2,7 +2,6 @@ package llmwire
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
@@ -12,13 +11,6 @@ import (
 // limit was tried. microsoft-decision-1.1 has not run.
 
 var decideModels = []string{"gpt-6-luna", "microsoft-decision-1.1"}
-
-// eachDecideModel runs probe per model; one without a key is skipped.
-func eachDecideModel(t *testing.T, probe func(t *testing.T, model string)) {
-	for _, model := range decideModels {
-		t.Run(model, func(t *testing.T) { probe(t, model) })
-	}
-}
 
 // decideProbe is one metered typed call through FromEnv: the vendor host with
 // its key, or the gateway when LLMWIRE_LITELLM_MODELS lists the model or only
@@ -43,7 +35,7 @@ func decideProbe(t *testing.T, decideModel string, req DecideRequest) (*DecideRe
 // Decide itself holds the reply against the documented shape (names echoed,
 // order kept, one probability per option, level indexes from 0), so a pass
 // measures all of it.
-func TestProbe_DecideEveryKind(t *testing.T) { eachDecideModel(t, probeDecideEveryKind) }
+func TestProbe_DecideEveryKind(t *testing.T) { eachModel(t, decideModels, probeDecideEveryKind) }
 
 func probeDecideEveryKind(t *testing.T, model string) {
 	resp, warnings, err := decideProbe(t, model, DecideRequest{
@@ -92,11 +84,13 @@ func probeDecideEveryKind(t *testing.T, model string) {
 // TestProbe_DecideCacheContainment: the guide says cached and written tokens
 // sit inside input_tokens. The same long input twice; a figure beside the total
 // would be priced wrong.
-func TestProbe_DecideCacheContainment(t *testing.T) { eachDecideModel(t, probeDecideCacheContainment) }
+func TestProbe_DecideCacheContainment(t *testing.T) {
+	eachModel(t, decideModels, probeDecideCacheContainment)
+}
 
 func probeDecideCacheContainment(t *testing.T, model string) {
 	req := DecideRequest{
-		Input:     strings.Repeat("The quick brown fox jumps over the lazy dog near the riverbank at dawn. ", 400),
+		Input:     foxFiller,
 		Questions: []Question{PredicateQuestion("fox", "Does the text mention a fox?")},
 	}
 	for call := 1; call <= 2; call++ {
@@ -109,6 +103,9 @@ func probeDecideCacheContainment(t *testing.T, model string) {
 		if Tokens(in.CacheRead)+Tokens(in.CacheWrite) > Tokens(in.Total) {
 			t.Errorf("FINDING BESIDE: read %d plus write %d above input_tokens %d",
 				Tokens(in.CacheRead), Tokens(in.CacheWrite), Tokens(in.Total))
+		}
+		if call == 2 && Tokens(in.CacheRead)+Tokens(in.CacheWrite) == 0 {
+			t.Skipf("INCONCLUSIVE: the second call reports neither a cache read nor a write (raw %s)", resp.Usage.Raw)
 		}
 	}
 }

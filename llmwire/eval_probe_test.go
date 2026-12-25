@@ -3,8 +3,8 @@ package llmwire
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -16,15 +16,15 @@ import (
 //
 // Each asserts one thing about a real endpoint and LOGS what it found, because
 // the finding is the deliverable: these answers become the profile data and the
-// comment text that explains it. A probe fails only when it cannot reach a
-// conclusion at all.
+// comment text that explains it. A probe fails when it could not ask its
+// question, or when the finding contradicts what the library already relies on;
+// an answer that settles nothing is a t.Skip.
 //
 // Run: LLMWIRE_EVAL=1 go test -run Probe -v -timeout 30m ./llmwire
 // All of them need a higher LLMWIRE_EVAL_MAX_USD (ONBOARDING.md §1).
 //
-// The three marked ARCHITECTURE decide type shapes rather than field values. A
-// wrong guess on those is expensive — Message is the one type every consumer
-// binds to — which is why they run before any of it is designed.
+// The three marked ARCHITECTURE decide type shapes rather than field values:
+// Message is the one type every consumer binds to.
 
 // --- ARCHITECTURE 1: does MiMo emit native tool calls, or inline XML? ---------
 //
@@ -34,32 +34,17 @@ import (
 // template documents that XML as the model's native format — but SGLang runs a
 // "mimo" tool-call parser server-side, whose job is to convert it into standard
 // OpenAI tool_calls before it ever reaches a client.
-//
-// If the server parses it, that machinery is vestigial and the module carries a
-// fraction of it. If it does not, it is core. Nothing short of asking settles
-// it.
 func TestProbe_MiMoToolCallFormat(t *testing.T) {
 	c := mimoEndpoint.client(t)
 
 	for _, model := range []string{"mimo-v2.6-pro", "mimo-v2.6-flash"} {
 		t.Run(model, func(t *testing.T) {
 			b := probeBody(model, "What is the weather in Zurich? Use the tool.")
-			b["tools"] = []any{map[string]any{
-				"type": "function",
-				"function": map[string]any{
-					"name":        "get_weather",
-					"description": "Get the current weather for a city.",
-					"parameters": map[string]any{
-						"type":       "object",
-						"properties": map[string]any{"city": map[string]any{"type": "string"}},
-						"required":   []any{"city"},
-					},
-				},
-			}}
+			b["tools"] = []any{weatherToolChat()}
 			b["max_completion_tokens"] = 256
 
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Fatalf("FINDING %s: tool offer REJECTED: %s", model, why)
 			}
 
@@ -68,11 +53,11 @@ func TestProbe_MiMoToolCallFormat(t *testing.T) {
 
 			switch {
 			case native && !inline:
-				t.Logf("FINDING %s: NATIVE tool_calls (name=%q). The server-side parser converts; "+
-					"inline-XML recovery is vestigial for this deployment.",
+				t.Logf("FINDING %s: NATIVE tool_calls (name=%q). => tools.format: native; "+
+					"says nothing about recover_inline_markup.",
 					model, res.ToolCalls[0].Name)
 			case inline && !native:
-				t.Logf("FINDING %s: INLINE XML in %s. Recovery is CORE; port loom's parser.",
+				t.Logf("FINDING %s: INLINE XML in %s. => tools.format: xml, recover_inline_markup required.",
 					model, channelOf(res))
 			case native && inline:
 				t.Logf("FINDING %s: BOTH native tool_calls and inline markup present — "+
@@ -84,6 +69,15 @@ func TestProbe_MiMoToolCallFormat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// weatherToolChat is the tool the MiMo tool probes offer, in the
+// chat-completions shape.
+func weatherToolChat() map[string]any {
+	return map[string]any{"type": "function", "function": map[string]any{
+		"name": "get_weather", "description": "Get the current weather for a city.",
+		"parameters": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}},
+			"required": []any{"city"}}}}
 }
 
 // inlineToolMarkers are the two syntaxes loom observed in production. The second
@@ -121,8 +115,7 @@ func channelOf(res StreamResult) string {
 // That call offers NO tools at all. With no tools in the request there is no
 // tool_calls field for a server-side parser to populate, so if the model still
 // decides to call something, the markup has nowhere to go but the content
-// stream. This is what decides whether stream GATING is still needed even when
-// the parser is not.
+// stream.
 func TestProbe_MiMoToolFreeCall(t *testing.T) {
 	c := mimoEndpoint.client(t)
 
@@ -138,7 +131,7 @@ func TestProbe_MiMoToolFreeCall(t *testing.T) {
 			b["max_completion_tokens"] = 256
 
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Fatalf("FINDING %s: tool-free call REJECTED: %s", model, why)
 			}
 
@@ -172,25 +165,14 @@ func TestProbe_MiMoReasoningReplayRequirement(t *testing.T) {
 	c := mimoEndpoint.client(t)
 	const model = "mimo-v2.6-pro"
 
-	tool := map[string]any{
-		"type": "function",
-		"function": map[string]any{
-			"name":        "get_weather",
-			"description": "Get the current weather for a city.",
-			"parameters": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"city": map[string]any{"type": "string"}},
-				"required":   []any{"city"},
-			},
-		},
-	}
+	tool := weatherToolChat()
 
 	// Round one: get the model to call the tool.
 	first := probeBody(model, "What is the weather in Zurich? Use the tool.")
 	first["tools"] = []any{tool}
 	first["max_completion_tokens"] = 256
 	res1, err1 := stream(t, c, first)
-	if ok, why := accepted(res1, err1); !ok {
+	if ok, why := accepted(err1); !ok {
 		t.Fatalf("FINDING: first tool round REJECTED: %s", why)
 	}
 	if len(res1.ToolCalls) == 0 {
@@ -223,7 +205,7 @@ func TestProbe_MiMoReasoningReplayRequirement(t *testing.T) {
 	}
 
 	res2, err2 := stream(t, c, second)
-	if ok, why := accepted(res2, err2); !ok {
+	if ok, why := accepted(err2); !ok {
 		t.Logf("FINDING: replay WITHOUT reasoning_content was REJECTED: %s", why)
 		t.Logf("  => Message MUST carry ReasoningContent through history, and the " +
 			"assistant-turn builder must replay it. loom's history shape would be " +
@@ -264,7 +246,7 @@ func TestProbe_LongestCommentOnlyGap(t *testing.T) {
 				b[k] = v
 			}
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Fatalf("FINDING %s: probe REJECTED: %s", tc.model, why)
 			}
 			t.Logf("FINDING %s: longest gap with no data frame = %v (over %d frames, %d chars). "+
@@ -278,7 +260,7 @@ func TestProbe_LongestCommentOnlyGap(t *testing.T) {
 	}
 }
 
-// --- data sweep: one request each, same run ------------------------------------
+// --- profile bits --------------------------------------------------------------
 
 // Z.ai returns code 1210 for "this model always thinks" on glm-5.3-flash, with
 // the live body in Chinese. Its own API reference documents
@@ -291,7 +273,7 @@ func TestProbe_ZaiThinkingCanBeDisabled(t *testing.T) {
 	b["max_tokens"] = probeMaxTokens
 
 	res, err := stream(t, c, b)
-	if ok, why := accepted(res, err); !ok {
+	if ok, why := accepted(err); !ok {
 		t.Logf("FINDING: thinking:disabled REJECTED on glm-5.3-flash: %s", why)
 		t.Logf("  => can_be_disabled: false. ReasoningOff() must fail fast for this model.")
 		return
@@ -303,12 +285,10 @@ func TestProbe_ZaiThinkingCanBeDisabled(t *testing.T) {
 
 // Whether MiMo's thinking toggle actually works, in either direction.
 //
-// This is the oldest unmeasured bit in the MiMo entries: both V2.5 profiles
-// carry can_be_disabled: true on vendor documentation alone, and no probe has
-// ever sent the toggle to this vendor. The V2.6 model cards document the shape
-// verbatim in their sample code, as extra_body {"thinking": {"type":
-// "disabled"}} — extra_body is the OpenAI SDK's passthrough, so on the wire
-// that is a top-level "thinking" object, the same shape Z.ai takes.
+// The V2.6 model cards document the shape verbatim in their sample code, as
+// extra_body {"thinking": {"type": "disabled"}} — extra_body is the OpenAI
+// SDK's passthrough, so on the wire that is a top-level "thinking" object, the
+// same shape Z.ai takes.
 //
 // Z.ai is the cautionary case: its own API reference documents the disable
 // toggle as valid and the endpoint refuses it outright with code 1210, "This
@@ -334,7 +314,7 @@ func TestProbe_MiMoThinkingCanBeDisabled(t *testing.T) {
 			b["thinking"] = map[string]any{"type": "disabled"}
 			b["max_completion_tokens"] = 4096
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Logf("FINDING: %s thinking:disabled REJECTED: %s", model, why)
 				t.Logf("  => can_be_disabled: false, contradicting the model card. " +
 					"ReasoningOff() must fail fast for this model.")
@@ -349,7 +329,7 @@ func TestProbe_MiMoThinkingCanBeDisabled(t *testing.T) {
 			ctl := probeBody(model, prompt)
 			ctl["max_completion_tokens"] = 4096
 			cres, cerr := stream(t, c, ctl)
-			if ok, why := accepted(cres, cerr); !ok {
+			if ok, why := accepted(cerr); !ok {
 				t.Logf("FINDING: %s thinking:disabled ACCEPTED (reasoning: %v, completion: %v) "+
 					"but the no-knob control was REJECTED: %s. Inconclusive.",
 					model, off, offTotal, why)
@@ -415,7 +395,7 @@ func TestProbe_ZaiReasoningEffortValues(t *testing.T) {
 			b["reasoning_effort"] = effort
 			b["max_tokens"] = probeMaxTokens
 			res, err := stream(t, c, b)
-			ok, why := accepted(res, err)
+			ok, why := accepted(err)
 			if !ok {
 				t.Logf("FINDING: reasoning_effort=%q REJECTED: %s", effort, why)
 				return
@@ -426,32 +406,14 @@ func TestProbe_ZaiReasoningEffortValues(t *testing.T) {
 	}
 }
 
-// The vendor doc puts reasoning_effort on the Responses API only, yet loom sends
-// it to chat/completions on every main turn. Either it is accepted-and-ignored,
-// or the doc is incomplete.
-func TestProbe_MiMoAcceptsReasoningEffort(t *testing.T) {
-	c := mimoEndpoint.client(t)
-	b := probeBody("mimo-v2.6-pro", "Reply with the single word: ok")
-	b["reasoning_effort"] = "high"
-	b["max_completion_tokens"] = probeMaxTokens
-
-	res, err := stream(t, c, b)
-	if ok, why := accepted(res, err); !ok {
-		t.Logf("FINDING: reasoning_effort REJECTED by mimo-v2.6-pro on chat/completions: %s", why)
-		t.Logf("  => loom has been sending a parameter this endpoint refuses.")
-		return
-	}
-	t.Logf("FINDING: reasoning_effort ACCEPTED by mimo-v2.6-pro (reasoning tokens: %v). "+
-		"Accepted-and-possibly-ignored; the vendor doc is incomplete.",
-		valueOr(res.Usage.Output.Reasoning, -1))
-}
-
 // Which levels MiMo takes beside its thinking toggle, and whether they move
-// anything. loom offers low/medium/high to its users; the profile's
-// effort_values must be the set the endpoint accepts, and the reasoning-token
-// counts per level are the evidence for whether the knob does anything. A
-// prompt that needs some thinking, so a level that is honoured has room to
-// show: at a trivial prompt every level reasons the same handful of tokens.
+// anything. The vendor doc puts reasoning_effort on the Responses API only;
+// this sends it to chat/completions. loom offers low/medium/high to its users;
+// the profile's effort_values must be the set the endpoint accepts, and the
+// reasoning-token counts per level are the evidence for whether the knob does
+// anything. A prompt that needs some thinking, so a level that is honoured has
+// room to show: at a trivial prompt every level reasons the same handful of
+// tokens.
 func TestProbe_MiMoReasoningEffortValues(t *testing.T) {
 	c := mimoEndpoint.client(t)
 	// "" is the control: the same prompt with no level sent, so a model that
@@ -467,7 +429,7 @@ func TestProbe_MiMoReasoningEffortValues(t *testing.T) {
 				}
 				b["max_completion_tokens"] = 4096
 				res, err := stream(t, c, b)
-				ok, why := accepted(res, err)
+				ok, why := accepted(err)
 				if !ok {
 					t.Logf("FINDING: %s reasoning_effort=%q REJECTED: %s", model, effort, why)
 					return
@@ -539,7 +501,7 @@ func TestProbe_MiMoEffortLadderIsReal(t *testing.T) {
 					// does is thrown away rather than recorded short.
 					b["max_completion_tokens"] = 8192
 					res, err := stream(t, c, b)
-					if ok, why := accepted(res, err); !ok {
+					if ok, why := accepted(err); !ok {
 						cl.invalidate = fmt.Sprintf("sample %d REJECTED: %s", i, why)
 						break
 					}
@@ -554,12 +516,7 @@ func TestProbe_MiMoEffortLadderIsReal(t *testing.T) {
 						break
 					}
 					cl.vals = append(cl.vals, r)
-					if r < cl.min {
-						cl.min = r
-					}
-					if r > cl.max {
-						cl.max = r
-					}
+					cl.min, cl.max = min(cl.min, r), max(cl.max, r)
 				}
 				if cl.invalidate == "" && len(cl.vals) > 0 {
 					var sum int64
@@ -632,12 +589,7 @@ func TestProbe_MiMoEffortLadderIsReal(t *testing.T) {
 			// reasoning_effort on this model is a second "think less" switch
 			// rather than a ladder, which is a cost and quality surprise in the
 			// direction no caller expects.
-			maxLevel := lo.max
-			for _, cl := range []*cell{mid, hi} {
-				if cl.max > maxLevel {
-					maxLevel = cl.max
-				}
-			}
+			maxLevel := max(lo.max, mid.max, hi.max)
 			switch {
 			case maxLevel < none.min:
 				t.Logf("FINDING %s: ANY LEVEL SUPPRESSES THINKING. no level reasoned %d-%d "+
@@ -670,7 +622,7 @@ func TestProbe_MiMoThinkingToggleBeatsEffort(t *testing.T) {
 			b["reasoning_effort"] = "high"
 			b["max_completion_tokens"] = 4096
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Logf("FINDING %s: thinking:disabled + reasoning_effort:high REJECTED: %s", model, why)
 				t.Logf("  => the two parameters conflict at the endpoint; plan() must not send both.")
 				return
@@ -716,7 +668,7 @@ func TestProbe_OutputCapParameter(t *testing.T) {
 				b := probeBody(tc.model, "Count slowly from one to fifty in words.")
 				b[param] = 16
 				res, err := stream(t, c, b)
-				ok, why := accepted(res, err)
+				ok, why := accepted(err)
 				if !ok {
 					t.Logf("FINDING: %s REJECTS %s: %s", tc.model, param, why)
 					return
@@ -748,7 +700,7 @@ func TestProbe_UsageReportingWithoutStreamOptions(t *testing.T) {
 			b := probeBody(tc.model, "Reply with the single word: ok")
 			b[tc.cap] = probeMaxTokens
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Fatalf("FINDING %s: REJECTED: %s", tc.model, why)
 			}
 			without := res.Usage.Input.Total != nil
@@ -759,7 +711,7 @@ func TestProbe_UsageReportingWithoutStreamOptions(t *testing.T) {
 			b2[tc.cap] = probeMaxTokens
 			b2["stream_options"] = map[string]any{"include_usage": true}
 			res2, err2 := stream(t, c, b2)
-			ok2, why2 := accepted(res2, err2)
+			ok2, why2 := accepted(err2)
 			if !ok2 {
 				t.Logf("FINDING %s: stream_options REJECTED: %s => must not be sent", tc.model, why2)
 				return
@@ -770,8 +722,8 @@ func TestProbe_UsageReportingWithoutStreamOptions(t *testing.T) {
 	}
 }
 
-// json_schema is absent from Z.ai's OpenAPI enum and from its docs, while
-// OpenRouter claims support. Nobody has tested it.
+// json_schema is absent from Z.ai's OpenAPI enum and from its docs, so only a
+// request settles it. Measured as accepted (FINDINGS.md).
 func TestProbe_ResponseFormatSupport(t *testing.T) {
 	schema := map[string]any{
 		"type":                 "object",
@@ -811,7 +763,7 @@ func TestProbe_ResponseFormatSupport(t *testing.T) {
 				b["response_format"] = format.val
 				b[tc.cap] = 128
 				res, err := stream(t, c, b)
-				ok, why := accepted(res, err)
+				ok, why := accepted(err)
 				if !ok {
 					t.Logf("FINDING: %s REJECTS response_format %s: %s", tc.model, format.name, why)
 					return
@@ -851,7 +803,7 @@ func TestProbe_MiMoImageInput(t *testing.T) {
 				"max_completion_tokens": probeMaxTokens,
 			}
 			res, err := stream(t, c, b)
-			if ok, why := accepted(res, err); !ok {
+			if ok, why := accepted(err); !ok {
 				t.Logf("FINDING: %s REJECTS image input: %s => vision: false", model, why)
 				return
 			}
@@ -951,7 +903,7 @@ func TestProbe_CachedTokensAreInsidePromptTokens(t *testing.T) {
 				b := probeBody(tc.model, cacheProbePrompt())
 				b[tc.cap] = probeMaxTokens
 				res, err := stream(t, c, b)
-				if ok, why := accepted(res, err); !ok {
+				if ok, why := accepted(err); !ok {
 					t.Fatalf("FINDING %s: REJECTED: %s", tc.model, why)
 				}
 				if res.Usage.Input.Total == nil {
@@ -1044,10 +996,10 @@ func cacheProbePrompt() string {
 // figures. Temperature and top_p are the profile's recommended values, what
 // Chat sends.
 //
-// The FINDING lines are min/p50/p95/max per cell and per level, nearest-rank,
-// so at n < 20 the p95 IS the max: five or fifteen draws carry no tail
-// estimate beyond that. The "this run's max rounded up to 512" line covers one
-// run only; the profile takes the max over every run recorded in FINDINGS.md.
+// The FINDING lines are min/p50/max per cell and per level: five or fifteen
+// draws carry no tail estimate beyond the max. The "this run's max rounded up
+// to 512" line covers one run only; the profile takes the max over every run
+// recorded in FINDINGS.md.
 //
 // OPT-IN, beyond LLMWIRE_EVAL: 30 calls of 7-90 seconds each, 13-15
 // minutes, past the suite's default deadline and go test's default -timeout,
@@ -1113,18 +1065,18 @@ func TestProbe_ZaiReasoningOverhead(t *testing.T) {
 					prompt = fmt.Sprintf("%d-%d", p.min, p.max)
 				}
 				s := quantiles(rs)
-				t.Logf("FINDING %s effort=%s size=%s prompt %s: reasoning n=%d min=%d p50=%d p95=%d max=%d raw=%v; "+
+				t.Logf("FINDING %s effort=%s size=%s prompt %s: reasoning n=%d min=%d p50=%d max=%d raw=%v; "+
 					"cut at the cap (floors, not counted) %v", model, level, sz.name, prompt, len(rs),
-					s.min, s.p50, s.p95, s.max, rs, fs)
+					s.min, s.p50, s.max, rs, fs)
 			}
 			if len(pooled) == 0 {
 				continue
 			}
 			s := quantiles(pooled)
-			t.Logf("FINDING %s effort=%s all sizes: reasoning n=%d min=%d p50=%d p95=%d max=%d; "+
+			t.Logf("FINDING %s effort=%s all sizes: reasoning n=%d min=%d p50=%d max=%d; "+
 				"this run's max rounded up to 512 = %d (the profile takes the max over all runs in "+
 				"FINDINGS.md); cut (floors) %v", model, level, len(pooled),
-				s.min, s.p50, s.p95, s.max, (s.max+511)/512*512, floors)
+				s.min, s.p50, s.max, (s.max+511)/512*512, floors)
 		}
 	}
 	defer report()
@@ -1158,9 +1110,9 @@ func TestProbe_ZaiReasoningOverhead(t *testing.T) {
 				// call would repeat it. A 429, a 5xx or a cut connection
 				// costs one draw, not the run; never retried.
 				var apiErr *APIError
-				if asAPIError(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
+				if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
 					apiErr.StatusCode != 429 {
-					_, why := accepted(res, err)
+					_, why := accepted(err)
 					t.Fatalf("FINDING %s effort=%s: REJECTED: %s", model, level, why)
 				}
 				d := draw{
@@ -1197,18 +1149,13 @@ func TestProbe_ZaiReasoningOverhead(t *testing.T) {
 	}
 }
 
-type tokenQuantiles struct{ min, p50, p95, max int64 }
+type tokenQuantiles struct{ min, p50, max int64 }
 
-// quantiles is nearest-rank: the ceil(q*n)-th smallest value, so every figure
-// is a draw that happened, never an interpolation between two.
+// quantiles takes the nearest-rank median, so every figure is a draw that
+// happened, never an interpolation between two.
 func quantiles(vs []int64) tokenQuantiles {
-	s := slices.Clone(vs)
-	slices.Sort(s)
-	rank := func(q float64) int64 {
-		k := int(math.Ceil(q*float64(len(s)))) - 1
-		return s[max(0, min(k, len(s)-1))]
-	}
-	return tokenQuantiles{min: s[0], p50: rank(0.50), p95: rank(0.95), max: s[len(s)-1]}
+	s := slices.Sorted(slices.Values(vs))
+	return tokenQuantiles{min: s[0], p50: s[(len(s)-1)/2], max: s[len(s)-1]}
 }
 
 // memoryRefreshCharsPerToken is glm-5.3-flash's prompt_tokens against the
@@ -1309,8 +1256,10 @@ var (
 
 func pick(xs []string, k int) string { return xs[k%len(xs)] }
 
-// memoryRefreshTurns are user/assistant pairs with slots, so a long
-// transcript repeats a topic without repeating its text.
+// memoryRefreshTurns are user/assistant pairs. The user lines vary by slot, the
+// replies are fixed and come back every 14 turns, so samples differ in order
+// and slots only. The recorded overhead was measured with these texts: leave
+// them.
 var memoryRefreshTurns = []func(k int) (string, string){
 	func(k int) (string, string) {
 		return fmt.Sprintf("Did a %d km run along the lake in %s this morning, pace around 5:%02d per km. "+

@@ -22,69 +22,13 @@ import (
 // subtest each: -run 'Probe_Messages.*/claude-fable-5-2' probes one model.
 var messagesModels = []string{"claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2"}
 
-// eachMessagesModel runs fn once per model in messagesModels, as a subtest.
-func eachMessagesModel(t *testing.T, fn func(t *testing.T, model string)) {
-	t.Helper()
-	for _, model := range messagesModels {
-		t.Run(model, func(t *testing.T) { fn(t, model) })
-	}
-}
-
-// messagesClient is a FromEnv client for one Messages profile, or a skip.
-func messagesClient(t *testing.T, model string) *Client {
-	t.Helper()
-	evalGate(t)
-	c, err := FromEnv(model, Config{
-		HeaderTimeout: 90 * time.Second,
-		IdleTimeout:   90 * time.Second,
-		CallTimeout:   5 * time.Minute,
-	})
-	if err != nil {
-		t.Skipf("live probe: %v", err)
-	}
-	return c
-}
-
-// messagesChat is one metered typed call.
-func messagesChat(t *testing.T, c *Client, model string, req ChatRequest) (*ChatResponse, []Warning, error) {
-	t.Helper()
-	req.Model = model
-	theMeter.reserve(t, model)
-	resp, warnings, err := c.Chat(context.Background(), req)
-	if resp != nil {
-		theMeter.record(model, resp.Usage)
-	}
-	return resp, warnings, err
-}
-
-// messagesRaw posts a hand-built body to /messages, metered, and returns the
-// status the endpoint answered with: 200 or the APIError's.
+// messagesRaw is postRaw on Anthropic's /messages.
 func messagesRaw(t *testing.T, model string, b body) (json.RawMessage, *APIError) {
 	t.Helper()
-	c := anthropicEndpoint.client(t)
-	b["model"] = model
 	if _, ok := b["max_tokens"]; !ok {
 		b["max_tokens"] = 256
 	}
-	raw, err := json.Marshal(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	theMeter.reserve(t, model)
-	resp, _, err := c.RawPost(context.Background(), routeMessages, raw)
-	if err != nil {
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) {
-			t.Fatalf("FINDING transport failure: %v", err)
-		}
-		return nil, apiErr
-	}
-	theMeter.record(model, parseMessagesUsage(func() json.RawMessage {
-		var w wireMessage
-		_ = json.Unmarshal(resp, &w)
-		return w.Usage
-	}()))
-	return resp, nil
+	return postRaw(t, anthropicEndpoint, routeMessages, model, b, parseMessagesUsage)
 }
 
 func userTurn(text string) []any {
@@ -95,9 +39,9 @@ func userTurn(text string) []any {
 // protocol's lanes, the cost from the table, the uncapped call going out at
 // max_output.
 func TestProbe_MessagesBasics(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
-		resp, warnings, err := messagesChat(t, c, model, ChatRequest{
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
+		resp, warnings, err := meteredChat(t, c, model, ChatRequest{
 			Messages: []Message{System("Answer in one short sentence."), User("What is the capital of Switzerland?")},
 		})
 		if err != nil {
@@ -120,10 +64,10 @@ func TestProbe_MessagesBasics(t *testing.T) {
 // TestProbe_MessagesEffortLadder: every level in effort_values accepted, and a
 // level outside it (none, minimal) refused by the endpoint as plan refuses it.
 func TestProbe_MessagesEffortLadder(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		for _, level := range []string{"low", "medium", "high", "xhigh", "max"} {
-			resp, _, err := messagesChat(t, c, model, ChatRequest{
+			resp, _, err := meteredChat(t, c, model, ChatRequest{
 				Messages:  []Message{User("Reply with the single word: ok")},
 				Reasoning: ReasoningEffort(level), MaxTokens: ptr(2000),
 			})
@@ -150,7 +94,7 @@ func TestProbe_MessagesEffortLadder(t *testing.T) {
 // raw. A 200 on any of them means the profile refuses something the endpoint
 // takes.
 func TestProbe_MessagesRefusals(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
 		cases := []struct {
 			name string
 			b    body
@@ -203,19 +147,17 @@ func weatherToolRaw() map[string]any {
 // the model think, the round that replays its signed thinking, the same first
 // round streamed, and a hand-built assistant turn (no ResponseItems) replayed.
 func TestProbe_MessagesToolLoop(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		req := ChatRequest{
-			Model: model,
-			Messages: []Message{System("You are a terse assistant. Use tools when asked."), User("Think carefully first: take the number of cantons in Switzerland, " +
-				"multiply by the number of letters in its capital, subtract 70. If the result is even, the city " +
-				"is Bern, otherwise Basel. Then call get_weather for that city. Do not answer in prose.")},
+			Model:      model,
+			Messages:   []Message{System("You are a terse assistant. Use tools when asked."), User(cantonsPrompt)},
 			Tools:      []Tool{weatherTool},
 			ToolChoice: ToolChoice{Mode: ToolChoiceRequired},
 			Reasoning:  ReasoningEffort("high"),
 			MaxTokens:  ptr(8000),
 		}
-		r1, warnings, err := messagesChat(t, c, model, req)
+		r1, warnings, err := meteredChat(t, c, model, req)
 		if err != nil {
 			t.Fatalf("FINDING round 1 REJECTED: %v", err)
 		}
@@ -233,7 +175,7 @@ func TestProbe_MessagesToolLoop(t *testing.T) {
 
 		req.Messages = append(req.Messages, r1.Assistant(),
 			ToolResult(r1.ToolCalls[0].ID, `{"city":"Bern","temp_c":14,"sky":"overcast"}`))
-		r2, _, err := messagesChat(t, c, model, req)
+		r2, _, err := meteredChat(t, c, model, req)
 		if err != nil {
 			t.Fatalf("FINDING round 2 (thinking replay) REJECTED: %v", err)
 		}
@@ -249,7 +191,7 @@ func TestProbe_MessagesToolLoop(t *testing.T) {
 		hand := append([]Message(nil), req.Messages[:2]...)
 		hand = append(hand, Message{Role: RoleAssistant, ToolCalls: r1.ToolCalls},
 			ToolResult(r1.ToolCalls[0].ID, `{"city":"Bern","temp_c":14,"sky":"overcast"}`))
-		r3, _, err := messagesChat(t, c, model, ChatRequest{Messages: hand, Tools: req.Tools, Reasoning: ReasoningEffort("low"), MaxTokens: ptr(4000)})
+		r3, _, err := meteredChat(t, c, model, ChatRequest{Messages: hand, Tools: req.Tools, Reasoning: ReasoningEffort("low"), MaxTokens: ptr(4000)})
 		if err != nil {
 			t.Logf("FINDING hand-built tool turn (no thinking block) REJECTED: %v", err)
 		} else {
@@ -290,7 +232,7 @@ func TestProbe_MessagesToolLoop(t *testing.T) {
 		// The streamed turn replays too.
 		req.Messages = append(req.Messages, res.Assistant(),
 			ToolResult(res.ToolCalls[0].ID, `{"city":"Bern","temp_c":14,"sky":"overcast"}`))
-		r4, _, err := messagesChat(t, c, model, req)
+		r4, _, err := meteredChat(t, c, model, req)
 		if err != nil {
 			t.Fatalf("FINDING streamed turn replay REJECTED: %v", err)
 		}
@@ -303,17 +245,16 @@ func TestProbe_MessagesToolLoop(t *testing.T) {
 // cache reads and writes sit BESIDE input_tokens (the protocol's documented
 // shape, which usage() adds up) and that the write is billed on the 5m lane.
 func TestProbe_MessagesCacheContainment(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
-		long := strings.Repeat("The quick brown fox jumps over the lazy dog near the riverbank at dawn. ", 400)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		req := ChatRequest{
-			Messages:  []Message{System(long), User("Reply with the single word: ok")},
+			Messages:  []Message{System(foxFiller), User("Reply with the single word: ok")},
 			Reasoning: ReasoningEffort("low"), MaxTokens: ptr(500),
 			ExtraBody: map[string]any{"cache_control": map[string]any{"type": "ephemeral"}},
 		}
 		var got [2]*ChatResponse
 		for i := range got {
-			resp, _, err := messagesChat(t, c, model, req)
+			resp, _, err := meteredChat(t, c, model, req)
 			if err != nil {
 				t.Fatalf("FINDING call %d REJECTED: %v", i+1, err)
 			}
@@ -341,12 +282,12 @@ func TestProbe_MessagesCacheContainment(t *testing.T) {
 // conversation and the same one extended by a turn: the second reads at least
 // what the first wrote.
 func TestProbe_MessagesCacheIntent(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
-		long := System(strings.Repeat("The quick brown fox jumps over the lazy dog near the riverbank at dawn. ", 400))
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
+		long := System(foxFiller)
 		call := func(name string, cache CacheIntent, msgs ...Message) Usage {
 			t.Helper()
-			resp, _, err := messagesChat(t, c, model, ChatRequest{Messages: msgs, Cache: cache,
+			resp, _, err := meteredChat(t, c, model, ChatRequest{Messages: msgs, Cache: cache,
 				Reasoning: ReasoningEffort("low"), MaxTokens: ptr(500)})
 			if err != nil {
 				t.Fatalf("FINDING %s REJECTED: %v", name, err)
@@ -365,10 +306,15 @@ func TestProbe_MessagesCacheIntent(t *testing.T) {
 		}
 
 		first := []Message{long, User(nonce + ": name a colour, one word")}
-		resp, _, err := messagesChat(t, c, model, ChatRequest{Messages: first, Cache: CacheConversation,
+		resp, _, err := meteredChat(t, c, model, ChatRequest{Messages: first, Cache: CacheConversation,
 			Reasoning: ReasoningEffort("low"), MaxTokens: ptr(500)})
 		if err != nil {
 			t.Fatalf("FINDING conversation 1 REJECTED: %v", err)
+		}
+		// The nonce keeps this tail cold, so a working tail mark always writes.
+		// Without a write the read below is only the warm system block's.
+		if Tokens(resp.Usage.Input.CacheWrite) == 0 {
+			t.Errorf("FINDING CacheConversation: the first turn wrote nothing")
 		}
 		wrote := Tokens(resp.Usage.Input.CacheWrite) + Tokens(resp.Usage.Input.CacheRead)
 		u := call("conversation 2", CacheConversation, append(first, resp.Assistant(), User("another, one word"))...)
@@ -382,36 +328,28 @@ func TestProbe_MessagesCacheIntent(t *testing.T) {
 // refuses or lets through. Each is reported, not asserted: what the endpoint
 // answers is the finding.
 func TestProbe_MessagesConversationShapes(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
 		user := func(s string) map[string]any { return map[string]any{"role": "user", "content": s} }
 		asst := func(s string) map[string]any { return map[string]any{"role": "assistant", "content": s} }
+		ask := user("Call get_weather for Bern")
+		toolUse := map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_x",
+			"name": "get_weather", "input": map[string]any{"city": "Bern"}}}}
+		toolResult := func(content string) map[string]any {
+			return map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result",
+				"tool_use_id": "toolu_x", "content": content}}}
+		}
 		for name, msgs := range map[string][]any{
-			"assistant first":     {asst("Hello, I am ready."), user("Reply with ok")},
-			"prefill":             {user("Give a JSON object with key a=1"), asst("{")},
-			"whitespace user":     {user(" "), asst("ok"), user("Reply with ok")},
-			"trailing whitespace": {user("Reply with ok"), asst("ok ")},
-			"two assistants":      {user("Reply with ok"), asst("ok"), asst("ok again"), user("Reply with ok")},
-			"whitespace tool result": {user("Call get_weather for Bern"),
-				map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_x",
-					"name": "get_weather", "input": map[string]any{"city": "Bern"}}}},
-				map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_x",
-					"content": " \n"}}}},
-			"text before tool result": {user("Call get_weather for Bern"),
-				map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_x",
-					"name": "get_weather", "input": map[string]any{"city": "Bern"}}}},
+			"assistant first":        {asst("Hello, I am ready."), user("Reply with ok")},
+			"prefill":                {user("Give a JSON object with key a=1"), asst("{")},
+			"whitespace user":        {user(" "), asst("ok"), user("Reply with ok")},
+			"trailing whitespace":    {user("Reply with ok"), asst("ok ")},
+			"two assistants":         {user("Reply with ok"), asst("ok"), asst("ok again"), user("Reply with ok")},
+			"whitespace tool result": {ask, toolUse, toolResult(" \n")},
+			"text before tool result": {ask, toolUse,
 				map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "Here it is."},
 					map[string]any{"type": "tool_result", "tool_use_id": "toolu_x", "content": "14C"}}}},
-			"assistant before tool result": {user("Call get_weather for Bern"),
-				map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_x",
-					"name": "get_weather", "input": map[string]any{"city": "Bern"}}}},
-				asst("Calling now."),
-				map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_x",
-					"content": "14C"}}}},
-			"empty tool result": {user("Call get_weather for Bern"),
-				map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_x",
-					"name": "get_weather", "input": map[string]any{"city": "Bern"}}}},
-				map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_x",
-					"content": ""}}}},
+			"assistant before tool result": {ask, toolUse, asst("Calling now."), toolResult("14C")},
+			"empty tool result":            {ask, toolUse, toolResult("")},
 		} {
 			b := body{"messages": msgs}
 			if strings.Contains(name, "tool result") {
@@ -435,23 +373,23 @@ func TestProbe_MessagesConversationShapes(t *testing.T) {
 // turn goes through plan and must be accepted. A replayed turn sent twice
 // also goes through plan, and must come back as the endpoint's signature 400.
 func TestProbe_MessagesSignedJoins(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		req := ChatRequest{Model: model, Tools: []Tool{weatherTool}, Reasoning: ReasoningEffort("high"), MaxTokens: ptr(4000),
 			Messages: []Message{User("Think step by step about which Swiss city has more cantons around it, then call get_weather for Bern.")}}
-		r1, _, err := messagesChat(t, c, model, req)
+		r1, _, err := meteredChat(t, c, model, req)
 		if err != nil || len(r1.ToolCalls) != 1 {
 			t.Fatalf("round 1: %v %+v", err, r1)
 		}
 		result := ToolResult(r1.ToolCalls[0].ID, `{"temp_c":14}`)
-		r2, _, err := messagesChat(t, c, model, ChatRequest{Model: model, Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
+		r2, _, err := meteredChat(t, c, model, ChatRequest{Model: model, Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
 			Messages: append(append([]Message(nil), req.Messages...), r1.Assistant(), result)})
 		if err != nil {
 			t.Fatalf("round 2: %v", err)
 		}
 		// Same thinking settings as the turns being replayed, so only the shape
 		// varies.
-		note, _, err := messagesChat(t, c, model, ChatRequest{Model: model, Tools: req.Tools, Reasoning: req.Reasoning,
+		note, _, err := meteredChat(t, c, model, ChatRequest{Model: model, Tools: req.Tools, Reasoning: req.Reasoning,
 			MaxTokens: req.MaxTokens, Messages: []Message{req.Messages[0], r1.Assistant(), Assistant("Checking the weather now."), result}})
 		if err != nil {
 			t.Errorf("FINDING note after signed call REFUSED: %v", err)
@@ -462,7 +400,7 @@ func TestProbe_MessagesSignedJoins(t *testing.T) {
 		// The same request with the second round's turn sent twice: plan lets it
 		// through (it cannot tell an edit), and the endpoint's 400 must come back
 		// as an APIError naming the signature, not as anything else.
-		_, _, err = messagesChat(t, c, model, ChatRequest{Model: model, Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
+		_, _, err = meteredChat(t, c, model, ChatRequest{Model: model, Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
 			Messages: []Message{req.Messages[0], r1.Assistant(), result, r2.Assistant(), r2.Assistant(), User("Say it again.")}})
 		var apiErr *APIError
 		switch {
@@ -478,9 +416,9 @@ func TestProbe_MessagesSignedJoins(t *testing.T) {
 
 // TestProbe_MessagesStructuredOutput: output_config.format json_schema.
 func TestProbe_MessagesStructuredOutput(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
-		resp, _, err := messagesChat(t, c, model, ChatRequest{
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
+		resp, _, err := meteredChat(t, c, model, ChatRequest{
 			Messages: []Message{User("Name the capital of Switzerland and its canton.")},
 			ResponseFormat: ResponseFormat{Kind: FormatJSONSchema, Name: "capital", Strict: true, Schema: map[string]any{
 				"type": "object", "additionalProperties": false, "required": []any{"city", "canton"},
@@ -506,7 +444,7 @@ func TestProbe_MessagesStructuredOutput(t *testing.T) {
 // with all 16000 output tokens spent thinking (about $0.32). The cap is 4000
 // now: the gaps are the finding, not the answer.
 func TestProbe_MessagesStreamFrames(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
 		c := anthropicEndpoint.client(t)
 		raw := []byte(`{"model":"` + model + `","max_tokens":4000,"stream":true,` +
 			`"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"high"},` +
@@ -571,8 +509,8 @@ func TestProbe_MessagesStreamFrames(t *testing.T) {
 
 // TestProbe_MessagesModelsListing: GET /models with the key header and version.
 func TestProbe_MessagesModelsListing(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		entries, warnings, err := c.ListModels(context.Background())
 		if err != nil {
 			t.Fatalf("FINDING listing failed: %v", err)
@@ -609,7 +547,7 @@ func TestProbe_LatestIsTheVendorsNewest(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			entries, _, err := messagesClient(t, target).ListModels(context.Background())
+			entries, _, err := probeClient(t, target).ListModels(context.Background())
 			if err != nil {
 				t.Fatalf("FINDING listing failed: %v", err)
 			}
@@ -640,16 +578,13 @@ func TestProbe_LatestIsTheVendorsNewest(t *testing.T) {
 // history-editing check; the same edit with the assistant turn rebuilt, no
 // thinking block, removes every block and must pass.
 func TestProbe_MessagesEditedHistory(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		// Arithmetic, so the model thinks: "which Swiss city is the capital"
 		// drew no thinking block from claude-opus-5-6 at high.
 		req := ChatRequest{Tools: []Tool{weatherTool}, Reasoning: ReasoningEffort("high"), MaxTokens: ptr(8000),
-			Messages: []Message{System("You are a terse assistant."),
-				User("Think carefully first: take the number of cantons in Switzerland, multiply by the number " +
-					"of letters in its capital, subtract 70. If the result is even, the city is Bern, otherwise " +
-					"Basel. Then call get_weather for that city. Do not answer in prose.")}}
-		r1, _, err := messagesChat(t, c, model, req)
+			Messages: []Message{System("You are a terse assistant."), User(cantonsPrompt)}}
+		r1, _, err := meteredChat(t, c, model, req)
 		if err != nil || len(r1.ToolCalls) != 1 {
 			t.Fatalf("round 1: %v %+v", err, r1)
 		}
@@ -669,7 +604,7 @@ func TestProbe_MessagesEditedHistory(t *testing.T) {
 		result := ToolResult(r1.ToolCalls[0].ID, `{"temp_c":14}`)
 		edited := []Message{System("You are a terse assistant. Answer in German."), req.Messages[1]}
 
-		_, _, err = messagesChat(t, c, model, ChatRequest{Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
+		_, _, err = meteredChat(t, c, model, ChatRequest{Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
 			Messages: append(append([]Message(nil), edited...), r1.Assistant(), result)})
 		var apiErr *APIError
 		switch {
@@ -682,7 +617,7 @@ func TestProbe_MessagesEditedHistory(t *testing.T) {
 			t.Errorf("FINDING system edit failed some other way: %v", err)
 		}
 
-		r3, _, err := messagesChat(t, c, model, ChatRequest{Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
+		r3, _, err := meteredChat(t, c, model, ChatRequest{Tools: req.Tools, Reasoning: req.Reasoning, MaxTokens: req.MaxTokens,
 			Messages: append(append([]Message(nil), edited...), Message{Role: RoleAssistant, ToolCalls: r1.ToolCalls}, result)})
 		if err != nil {
 			t.Errorf("FINDING rebuilt turn (no thinking) after a system edit REFUSED: %v", err)
@@ -697,28 +632,27 @@ func TestProbe_MessagesEditedHistory(t *testing.T) {
 // with round 1's signed turn replayed, the edit the hoisted form is refused
 // for, and with CacheConversation read what round 1 wrote.
 func TestProbe_MessagesSystemInPlace(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
-		long := strings.Repeat("The quick brown fox jumps over the lazy dog near the riverbank at dawn. ", 400)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		req := ChatRequest{Tools: []Tool{weatherTool}, Reasoning: ReasoningEffort("high"), MaxTokens: ptr(4000),
 			Cache: CacheConversation,
-			Messages: []Message{System("You are a terse assistant. " + long),
+			Messages: []Message{System("You are a terse assistant. " + foxFiller),
 				User("Think briefly about which Swiss city is the capital, then call get_weather for it.")}}
-		r1, _, err := messagesChat(t, c, model, req)
+		r1, _, err := meteredChat(t, c, model, req)
 		if err != nil || len(r1.ToolCalls) != 1 {
 			t.Fatalf("round 1: %v %+v", err, r1)
 		}
 		wrote := Tokens(r1.Usage.Input.CacheWrite) + Tokens(r1.Usage.Input.CacheRead)
 		req.Messages = append(req.Messages, r1.Assistant(), ToolResult(r1.ToolCalls[0].ID, `{"temp_c":14}`),
 			System("Answer now in German, one sentence, no further tool calls."))
-		r2, warnings, err := messagesChat(t, c, model, req)
+		r2, warnings, err := meteredChat(t, c, model, req)
 		if err != nil {
 			t.Fatalf("FINDING directive in place with a replayed signed turn REFUSED: %v", err)
 		}
 		u := r2.Usage
 		t.Logf("round 2: %q warnings %v read %d (round 1 cached %d) write %d", Truncate(r2.Content, 120), warnings,
 			Tokens(u.Input.CacheRead), wrote, Tokens(u.Input.CacheWrite))
-		if Tokens(u.Input.CacheRead) < wrote {
+		if wrote == 0 || Tokens(u.Input.CacheRead) < wrote {
 			t.Errorf("FINDING round 2 read %d of the %d round 1 cached", Tokens(u.Input.CacheRead), wrote)
 		}
 	})
@@ -729,15 +663,15 @@ func TestProbe_MessagesSystemInPlace(t *testing.T) {
 // reasoning.overhead for it. A sample, not a distribution: the figures go in
 // the profile comment.
 func TestProbe_MessagesDeepOverhead(t *testing.T) {
-	eachMessagesModel(t, func(t *testing.T, model string) {
-		c := messagesClient(t, model)
+	eachModel(t, messagesModels, func(t *testing.T, model string) {
+		c := probeClient(t, model)
 		for name, prompt := range map[string]string{
 			"factual": "What is the capital of Switzerland, and since when?",
 			"explain": "Explain in about 150 words why SQLite's WAL mode lets readers and a writer run at the same time.",
 			"puzzle": "A train leaves Zurich at 08:00 at 120 km/h, another leaves Bern (100 km away) at 08:15 towards " +
 				"Zurich at 80 km/h. When and where do they meet? Give the time and the distance from Zurich.",
 		} {
-			resp, _, err := messagesChat(t, c, model, ChatRequest{
+			resp, _, err := meteredChat(t, c, model, ChatRequest{
 				Messages:  []Message{System("You are a helpful assistant. Answer concisely."), User(prompt)},
 				Reasoning: ReasoningDeep(), MaxTokens: ptr(32000),
 			})

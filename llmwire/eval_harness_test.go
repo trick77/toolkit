@@ -40,15 +40,10 @@ const evalEnvVar = "LLMWIRE_EVAL"
 const (
 	// defaultMaxCalls trips independently of cost. It is the one that catches a
 	// retry loop or a test that never terminates, where each call is cheap but
-	// the count is not.
-	//
-	// Raised 60 -> 160 on 2026-09-22, when onboarding the V2.6 pair pushed a
-	// full `-run Probe` sweep past the old ceiling: four MiMo models across the
-	// per-model tables is ~75 calls, and MiMoEffortLadderIsReal adds 40 on its
-	// own. At 60 the documented command died partway with "eval call ceiling
-	// reached", which reads as a harness failure rather than as the budget
-	// guard working. Raised rather than disabled, per ONBOARDING.md: the USD
-	// breaker below is the one that bounds real spend.
+	// the count is not. It holds for one provider's probes
+	// (MiMoEffortLadderIsReal alone is 40 calls); all providers at once pass it
+	// and need it raised, or the run dies partway with "eval call ceiling
+	// reached". The USD breaker below is the one that bounds real spend.
 	defaultMaxCalls = 160
 	// defaultMaxUSD is a circuit breaker, not a budget. It holds for a staged
 	// run of the cheap models; one Claude model's probes alone read $0.76 to
@@ -72,8 +67,8 @@ const (
 // vendors' own pages, and the Token Plan hosts bill subscription credits rather
 // than dollars at all. So each figure below is the HIGHEST published rate found,
 // which makes the guard over-estimate spend and trip early. Over-estimating is
-// the correct failure direction for a circuit breaker; the real accounting table
-// arrives with verified rates and provenance.
+// the correct failure direction for a circuit breaker; the real accounting is
+// the profiles' cost blocks, with source_url and verified_on.
 type evalRate struct{ inputPerM, outputPerM float64 }
 
 var evalRates = map[string]evalRate{
@@ -316,26 +311,21 @@ const probeCallTimeout = 3 * time.Minute
 func (e endpoint) clientWithin(t *testing.T, callTimeout time.Duration) *Client {
 	t.Helper()
 	evalGate(t)
-	base, key := strings.TrimSpace(os.Getenv(e.baseURLVar)), strings.TrimSpace(os.Getenv(e.apiKeyVar))
 	pv, err := Default().Provider(e.name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	switch {
-	case pv.BaseURL != "" && base != "":
+	if strings.TrimSpace(os.Getenv(e.baseURLVar)) != "" {
 		t.Fatalf("live probe: %s is set but the host for %s is the library's; delete the variable, "+
 			"or the findings describe a host the profile does not name", e.baseURLVar, e.name)
-	case pv.BaseURL != "":
-		base = pv.BaseURL
-	case base == "":
-		t.Skipf("live probe: %s is not set and the provider ships no host", e.baseURLVar)
 	}
+	key := strings.TrimSpace(os.Getenv(e.apiKeyVar))
 	if key == "" {
 		t.Skipf("live probe: %s is not set", e.apiKeyVar)
 	}
-	t.Logf("probing %s at %s", e.name, redactURL(base))
+	t.Logf("probing %s at %s", e.name, redactURL(pv.BaseURL))
 	return New(Config{
-		BaseURL: base,
+		BaseURL: pv.BaseURL,
 		APIKey:  key,
 		// The host's own key header and required headers, as FromEnv sends.
 		APIKeyHeader:  pv.APIKeyHeader,
@@ -346,7 +336,76 @@ func (e endpoint) clientWithin(t *testing.T, callTimeout time.Duration) *Client 
 	})
 }
 
+// probeClient is a FromEnv client for one Messages or Responses profile, or a
+// skip. A gateway without the catalog alias fakes the stream (responses.go
+// head comment): the first byte is the whole answer, so the header bound has to
+// cover a long call too.
+func probeClient(t *testing.T, model string) *Client {
+	t.Helper()
+	evalGate(t)
+	c, err := FromEnv(model, Config{
+		HeaderTimeout: 3 * time.Minute,
+		IdleTimeout:   90 * time.Second,
+		CallTimeout:   5 * time.Minute,
+	})
+	if err != nil {
+		t.Skipf("live probe: %v", err)
+	}
+	return c
+}
+
+// eachModel runs fn once per model, as a subtest.
+func eachModel(t *testing.T, models []string, fn func(t *testing.T, model string)) {
+	t.Helper()
+	for _, model := range models {
+		t.Run(model, func(t *testing.T) { fn(t, model) })
+	}
+}
+
 // --- request helpers -----------------------------------------------------------
+
+// foxFiller is a prompt past the vendors' cache minimums.
+var foxFiller = strings.Repeat("The quick brown fox jumps over the lazy dog near the riverbank at dawn. ", 400)
+
+// meteredChat is one metered typed call.
+func meteredChat(t *testing.T, c *Client, model string, req ChatRequest) (*ChatResponse, []Warning, error) {
+	t.Helper()
+	req.Model = model
+	theMeter.reserve(t, model)
+	resp, warnings, err := c.Chat(context.Background(), req)
+	if resp != nil {
+		theMeter.record(model, resp.Usage)
+	}
+	return resp, warnings, err
+}
+
+// postRaw posts a hand-built body below plan, metered, and returns the 200
+// body or the APIError. parse is the route's own usage parser: Messages has its
+// cache lanes beside input_tokens, so the wrong one mis-meters a paid call.
+func postRaw(t *testing.T, ep endpoint, route, model string, b body, parse func(json.RawMessage) Usage) (json.RawMessage, *APIError) {
+	t.Helper()
+	c := ep.client(t)
+	b["model"] = model
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theMeter.reserve(t, model)
+	resp, _, err := c.RawPost(context.Background(), route, raw)
+	if err != nil {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("FINDING transport failure: %v", err)
+		}
+		return nil, apiErr
+	}
+	var w struct {
+		Usage json.RawMessage `json:"usage"`
+	}
+	_ = json.Unmarshal(resp, &w)
+	theMeter.record(model, parse(w.Usage))
+	return resp, nil
+}
 
 // body is a chat-completions request under construction. Probes build raw maps
 // rather than a typed request because the whole point is to send shapes a
@@ -390,24 +449,16 @@ func stream(t *testing.T, c *Client, b body) (StreamResult, error) {
 // A truncation (finish_reason "length") counts as ACCEPTED: the parameter under
 // test was honoured, and the answer being cut off is this harness's own tiny
 // token cap doing its job.
-func accepted(_ StreamResult, err error) (bool, string) {
+func accepted(err error) (bool, string) {
 	if err == nil {
 		return true, ""
 	}
 	var apiErr *APIError
-	if ok := asAPIError(err, &apiErr); ok {
+	if errors.As(err, &apiErr) {
 		return false, fmt.Sprintf("status=%d code=%s param=%s message=%s",
 			apiErr.StatusCode, apiErr.Code, apiErr.Param, Redact(apiErr.Message))
 	}
 	return false, Redact(err.Error())
-}
-
-// asAPIError was a hand-rolled errors.As, and its second branch existed only
-// because *RateLimitError embedded an *APIError without unwrapping to one. It
-// does now, so this is errors.As and nothing else — kept as a named function
-// purely so the probes read the same as before.
-func asAPIError(err error, target **APIError) bool {
-	return errors.As(err, target)
 }
 
 // --- env helpers ---------------------------------------------------------------
