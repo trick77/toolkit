@@ -778,7 +778,7 @@ bug in its own probe, and 2 for `MiMoThinkingToggleBeatsEffort`.
 per-model tables a full `-run Probe` sweep is ~75 calls before the ladder probe's
 40, so the documented command was dying partway at the old ceiling and reading as
 a harness failure rather than as the guard working. The USD breaker is unchanged
-and is what bounds real spend: a full sweep is about $0.10 against $0.50.
+and is what bounds real spend: that sweep was about $0.10 against $0.50.
 
 The 2026-11-01 overhead runs (`ZaiReasoningOverhead`, opt-in through
 `LLMWIRE_EVAL_OVERHEAD=1`) were **60 calls in two runs of 30, roughly $0.134**
@@ -829,7 +829,7 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
 - ~~**What `reasoning_effort` actually does on the V2.6 pair.**~~ **Closed
   2026-09-22 by measurement: the ladder is not a ladder.** See the
   `reasoning_effort` section below.
-- **`stream_field` on the V2.6 pair.** Left at the load default. `stream.go` reads
+- **`stream_field` on the V2.6 pair.** The family's spelling. `stream.go` reads
   both `reasoning_content` and `reasoning` with content winning, so which key the
   delta carried cannot be read back out of a `StreamResult`; confirming it needs a
   spooled raw stream.

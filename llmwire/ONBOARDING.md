@@ -138,8 +138,10 @@ own "measured on" line; the file header date is the date of the last full run.
    as "spend ceiling reached", not "unknown model". No published rate (free
    preview, credits only)? Still an entry: a deliberate over-bound, the highest
    rate in the family or 10x a sibling. Never omitted.
-3. Cost the run before it starts. Defaults: 60 calls, $0.50, 10 min
+3. Cost the run before it starts. Defaults: 160 calls, $0.50, 10 min
    (`LLMWIRE_EVAL_MAX_CALLS`, `_MAX_USD`, `_DEADLINE`; raise, never disable).
+   The defaults do not hold for all probes at once: one Claude model's alone
+   read $0.76 to $0.88.
    The three-model run is 30 calls at about $0.008 plus the containment probe
    at 4 calls and about $0.025; a new chat model adds roughly the same again.
    `TestProbe_CachedTokensAreInsidePromptTokens` is the expensive one: two
@@ -158,8 +160,7 @@ own "measured on" line; the file header date is the date of the last full run.
    exactly these and no others: `endpoint: chat`, `wire_model_id: <id>`,
    `display_name: <id>` (for old documents; a shipped entry always sets its
    own, `TestDefault_EveryProfileHasADisplayName`),
-   `verified: source-derived`, `reasoning.stream_field: reasoning_content`,
-   `tools.format: native` (`registry.go` `applyDefaults`). Run
+   `verified: source-derived`, `tools.format: native` (`registry.go` `applyDefaults`). Run
    `go test -run 'Default_|NewRegistry_' ./...` before the first probe; the
    cross-field rules in §6 fail here, not in production.
 6. Add the model to the tables of every probe you intend to run (§3, column
@@ -176,9 +177,12 @@ own "measured on" line; the file header date is the date of the last full run.
 ## 2. Run order
 
 ```
-LLMWIRE_EVAL=1 go test -run 'Probe_<Name>' -v ./...   # one probe
-LLMWIRE_EVAL=1 go test -run Probe -v ./...            # all of them
+LLMWIRE_EVAL=1 go test -run 'Probe_<Name>' -v -timeout 30m ./llmwire
 ```
+
+`-timeout` because go test's default is the suite deadline's 10 minutes and
+kills the run without its spend summary. `-run Probe` runs all of them, with
+the three limits raised (§1.3).
 
 `-run Eval` matches nothing; every live test is `TestProbe_*`.
 
@@ -224,7 +228,7 @@ log line, never the vendor page.
 | `Message.ReasoningContent` replay | `MiMoReasoningReplayRequirement` | `const model` | rejected → the history builder must replay reasoning; record in FINDINGS, it is a type-shape finding not a profile bit | needs a native tool call in round one; skips otherwise |
 | idle bound | `LongestCommentOnlyGap` | the `tc` list, with the model's cap name | `MaxCommentGap` vs `DefaultIdleTimeout` (90s). Above 45s → warn; the data-only re-arm rule needs a per-profile escape hatch | reasoning at max with a small cap produced 1022 frames and ZERO content: "the cap counts reasoning" |
 | `streaming.needs_include_usage`, `streaming.accepts_stream_options` | `UsageReportingWithoutStreamOptions` | the `tc` list | usage without the option → `needs_include_usage: false`; option rejected → `accepts_stream_options: false` | `needs_include_usage: true` with `accepts_stream_options: false` fails the load |
-| `output.json_object`, `output.json_schema`, `output.strict_schema` | `ResponseFormatSupport` | the `tc` list | accepted and `parses=true` → `true`. Strict is sent inside the schema block, so acceptance there is `strict_schema` | both vendors accept `json_schema` though neither documents it. A fenced reply can still arrive with the format set (`errors.go` `JSONObject` comment) |
+| `output.json_object`, `output.json_schema`, `output.strict_schema` | `ResponseFormatSupport` | the `tc` list | accepted and `honoured=true` → `true`. The schema's prompt names neither JSON nor the key, so only the schema can put it there. Strict is sent inside the schema block, so acceptance there is `strict_schema` | both vendors accept `json_schema` though neither documents it. A fenced reply can still arrive with the format set (`errors.go` `JSONObject` comment) |
 | `vision` | `MiMoImageInput` | the model list | rejected → `false`; accepted → `true` | the 404 body is SSE-framed (`data:{"error":…}`); `image_url` is a nested object, never a bare string |
 | `cost.cache_read` lane, usage containment | `CachedTokensAreInsidePromptTokens` | the `tc` list | INSIDE → pricing subtracts, nothing to set. BESIDE → stop: pricing needs a containment flag before this model can be priced | read the vendor's raw usage field name off the `raw=` log; the first non-zero `cached_tokens` is what confirmed Z.ai's spelling |
 

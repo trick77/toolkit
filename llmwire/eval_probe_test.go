@@ -19,7 +19,8 @@ import (
 // comment text that explains it. A probe fails only when it cannot reach a
 // conclusion at all.
 //
-// Run: LLMWIRE_EVAL=1 go test -run Probe -v ./...
+// Run: LLMWIRE_EVAL=1 go test -run Probe -v -timeout 30m ./llmwire
+// All of them need a higher LLMWIRE_EVAL_MAX_USD (ONBOARDING.md §1).
 //
 // The three marked ARCHITECTURE decide type shapes rather than field values. A
 // wrong guess on those is expensive — Message is the one type every consumer
@@ -373,14 +374,14 @@ func TestProbe_MiMoThinkingCanBeDisabled(t *testing.T) {
 			onReported := cres.Usage.Output.Reasoning != nil
 
 			switch {
-			case !offReported || !onReported:
+			case !offReported || !onReported || (off == 0 && on == 0):
 				// The completion-token fallback, and the only case where the
 				// silent lane is still informative: this family has been seen
 				// counting thinking inside completion_tokens (the retired
 				// mimo-v2.5 reported the lane as 0 throughout), so a large drop
 				// is the signal.
 				if onTotal > 0 && offTotal > 0 && onTotal > offTotal*2 {
-					t.Logf("  => reasoning lane NOT REPORTED on at least one call "+
+					t.Logf("  => reasoning lane silent: not reported or 0 on both calls "+
 						"(disabled reported=%v, control reported=%v), but completion tokens "+
 						"fell by more than half with the toggle (%v -> %v). Reads as HONOURED "+
 						"on the completion-token lane; record can_be_disabled: true and say "+
@@ -388,21 +389,17 @@ func TestProbe_MiMoThinkingCanBeDisabled(t *testing.T) {
 						offReported, onReported, onTotal, offTotal)
 					return
 				}
-				t.Skipf("inconclusive: the reasoning lane was not reported "+
+				t.Skipf("inconclusive: the reasoning lane was silent "+
 					"(disabled reported=%v, control reported=%v) and completion tokens did "+
-					"not move materially (%v vs %v). Not reported is not zero.",
-					offReported, onReported, offTotal, onTotal)
+					"not move materially (%v vs %v). Not reported is not zero, and 0 on "+
+					"both shows no toggle working: this prompt may not make %s think.",
+					offReported, onReported, offTotal, onTotal, model)
 			case off > 0:
 				t.Logf("  => ACCEPTED AND IGNORED: it still reasoned with the toggle set. " +
 					"can_be_disabled must NOT be set true on acceptance alone.")
-			case on > 0 && off == 0:
+			default:
 				t.Logf("  => HONOURED: reasoning on the control, none with the toggle. " +
 					"can_be_disabled: true, enabled_by_default: true.")
-			default:
-				t.Skipf("inconclusive: neither request reported reasoning and completion "+
-					"tokens did not move materially (%v vs %v). This prompt does not make "+
-					"%s think, so it cannot show the toggle working either.",
-					offTotal, onTotal, model)
 			}
 		})
 	}
@@ -647,7 +644,7 @@ func TestProbe_MiMoEffortLadderIsReal(t *testing.T) {
 					"(mean %.1f); every level stayed at or below %d. Sending a level is "+
 					"closer to a second disable switch than to a ladder.",
 					model, none.min, none.max, none.mean, maxLevel)
-			case none.max < lo.min && none.max < hi.min:
+			case none.max < min(lo.min, mid.min, hi.min):
 				t.Logf("FINDING %s: any level INCREASES thinking over sending none "+
 					"(none %d-%d).", model, none.min, none.max)
 			default:
@@ -803,7 +800,14 @@ func TestProbe_ResponseFormatSupport(t *testing.T) {
 		} {
 			t.Run(tc.model+"/"+format.name, func(t *testing.T) {
 				c := tc.ep.client(t)
-				b := probeBody(tc.model, `Answer as JSON: {"answer":"ok"}`)
+				// json_object wants the word JSON in the prompt. The schema
+				// must do its work alone: with the key in the prompt, an
+				// ignored schema reads as an honoured one.
+				prompt := "Is water wet? Answer in one word."
+				if format.name == "json_object" {
+					prompt = `Is water wet? Answer as JSON: {"answer":"..."}`
+				}
+				b := probeBody(tc.model, prompt)
 				b["response_format"] = format.val
 				b[tc.cap] = 128
 				res, err := stream(t, c, b)
@@ -812,9 +816,11 @@ func TestProbe_ResponseFormatSupport(t *testing.T) {
 					t.Logf("FINDING: %s REJECTS response_format %s: %s", tc.model, format.name, why)
 					return
 				}
-				parses := json.Valid([]byte(strings.TrimSpace(res.Content)))
-				t.Logf("FINDING: %s accepts response_format %s; raw reply parses as JSON=%v",
-					tc.model, format.name, parses)
+				var v map[string]any
+				err = json.Unmarshal([]byte(res.Content), &v)
+				_, honoured := v["answer"].(string)
+				t.Logf("FINDING: %s accepts response_format %s; raw reply parses as JSON=%v, honoured=%v: %q",
+					tc.model, format.name, err == nil, honoured, Truncate(res.Content, 80))
 			})
 		}
 	}
