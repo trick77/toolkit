@@ -182,15 +182,11 @@ func (t messagesTurn) MarshalJSON() ([]byte, error) {
 }
 
 // renderMessagesTurns encodes the conversation, hoisted system turns excluded;
-// the ones plan placed (systemInPlace) go out as role "system" messages with
-// string content, a run of them joined into one. Only
-// consecutive USER turns are merged: a round of tool results goes back as one
-// user turn, as the protocol asks, the results first (plan has refused
-// anything between a call and its results). Assistant turns are never merged,
-// so a replayed turn's signed blocks go back exactly as they came. plan
-// refuses every turn turnBlocks leaves empty (checkMessagesTurns); one
-// reaching here is plan's bug and an error, never an empty content array on
-// the wire.
+// a run of the ones plan placed (systemInPlace) is joined into one. The merge
+// rule is the head comment's; the results come first in a merged user turn,
+// plan having refused anything between a call and its results. An empty turn
+// here is plan's bug (checkMessagesTurns) and an error, never an empty content
+// array on the wire.
 func renderMessagesTurns(ms []Message, inPlace map[int]bool) ([]messagesTurn, error) {
 	var out []messagesTurn
 	for i, m := range ms {
@@ -215,9 +211,6 @@ func renderMessagesTurns(ms []Message, inPlace map[int]bool) ([]messagesTurn, er
 			continue
 		}
 		out = append(out, messagesTurn{Role: string(role), Content: blocks})
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("llmwire: the Messages protocol needs a user or assistant turn with content; the request carries none")
 	}
 	return out, nil
 }
@@ -351,7 +344,6 @@ func renderMessagesTools(ts []Tool) []any {
 
 // wireMessage mirrors the message object, leniently.
 type wireMessage struct {
-	Type       string            `json:"type"`
 	Model      string            `json:"model"`
 	Content    []json.RawMessage `json:"content"`
 	StopReason string            `json:"stop_reason"`
@@ -378,16 +370,7 @@ func parseMessagesResponseWith(redact redactor, raw json.RawMessage) (*ChatRespo
 	if err != nil {
 		return refusedReply(t), err
 	}
-	return &ChatResponse{
-		Content:       t.content,
-		Reasoning:     t.reasoning,
-		ToolCalls:     t.calls,
-		FinishReason:  t.finish,
-		Usage:         t.usage,
-		Model:         t.model,
-		Raw:           raw,
-		ResponseItems: t.items,
-	}, nil
+	return t.response(raw), nil
 }
 
 // decodeMessage reads a message object into a turn.
@@ -406,6 +389,7 @@ func decodeMessage(redact redactor, raw json.RawMessage) (turn, error) {
 	for _, rawBlock := range w.Content {
 		var blk wireBlock
 		if json.Unmarshal(rawBlock, &blk) != nil {
+			b.unreplayable = true
 			continue
 		}
 		b.block(blk, rawBlock)
@@ -421,7 +405,9 @@ type assembler struct {
 	content, reasoning strings.Builder
 	calls              []ToolCall
 	items              []json.RawMessage
-	unreplayable       bool
+	// unreplayable is set by a block that cannot go back, one that does not
+	// decode included: the rest must not go back as if it were the whole turn.
+	unreplayable bool
 	// answered is set by any block that is not thinking: a turn of thinking
 	// alone (a reply cut at max_tokens mid-think) has nothing to replay.
 	answered bool
@@ -450,8 +436,9 @@ func (a *assembler) block(blk wireBlock, raw json.RawMessage) {
 		args := compactJSON(blk.Input)
 		a.calls = append(a.calls, ToolCall{ID: blk.ID, Type: "function", Name: blk.Name, Arguments: args})
 		if !json.Valid([]byte(args)) {
-			// A call whose input did not arrive whole cannot go back as a
-			// block; the turn then replays as Text and ToolCalls.
+			// A call whose input did not arrive whole cannot go back in any
+			// form: plan refuses it among ToolCalls too, until the caller
+			// repairs or drops it.
 			a.unreplayable = true
 			return
 		}
@@ -473,10 +460,8 @@ func (a *assembler) block(blk wireBlock, raw json.RawMessage) {
 	}
 }
 
-// into writes the assembled turn. One of thinking alone (a reply cut at
-// max_tokens mid-think) carries no items: an assistant turn of nothing but a
-// thinking block has nothing to answer from, and replays as the empty turn it
-// is. Server-tool blocks, unmodelled, still count as an answer and replay.
+// into writes the assembled turn; one without an answer carries no items.
+// Server-tool blocks, unmodelled, count as an answer and replay.
 func (a *assembler) into(t *turn) {
 	t.content, t.reasoning, t.calls = a.content.String(), a.reasoning.String(), a.calls
 	if !a.unreplayable && a.answered {
@@ -554,7 +539,6 @@ type wireMessagesUsage struct {
 	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
 	CacheCreation            *struct {
-		Ephemeral5m *int64 `json:"ephemeral_5m_input_tokens"`
 		Ephemeral1h *int64 `json:"ephemeral_1h_input_tokens"`
 	} `json:"cache_creation,omitempty"`
 	// OutputTokensDetails.ThinkingTokens is the thinking INSIDE
@@ -630,22 +614,6 @@ func (w wireMessagesUsage) usage(raw json.RawMessage) Usage {
 	return u
 }
 
-// messagesItemCallIDs lists the tool_use ids among replay blocks, in order, for
-// plan's agreement check.
-func messagesItemCallIDs(items []json.RawMessage) ([]string, error) {
-	ids := []string{}
-	for i, raw := range items {
-		it, err := decodeItem(i, raw)
-		if err != nil {
-			return nil, err
-		}
-		if it.Type == "tool_use" {
-			ids = append(ids, it.ID)
-		}
-	}
-	return ids, nil
-}
-
 // itemsWire says which protocol a turn's ResponseItems came from. A Responses
 // item is typed reasoning, function_call or message, or is a role object; a
 // Messages block is any other typed object. A conversation switched between
@@ -716,6 +684,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		stopReason string
 		completed  bool
 		frameErr   error
+		a          assembler
 	)
 
 	lines := newSSELines(body, &res)
@@ -731,7 +700,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			continue
 		}
 		meter.frame(&res)
-		guard.arm(idle, stallIdle)
+		guard.arm(idle)
 		if !parsed {
 			continue
 		}
@@ -752,6 +721,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		case "content_block_start":
 			sb := &streamBlock{}
 			if json.Unmarshal(ev.ContentBlock, &sb.blk) != nil {
+				a.unreplayable = true
 				continue
 			}
 			blocks[ev.Index] = sb
@@ -822,7 +792,6 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 	}
 
 	var t turn
-	var a assembler
 	for _, i := range slices.Sorted(maps.Keys(blocks)) {
 		sb := blocks[i]
 		// The deltas build the block. A start may carry a text or thinking

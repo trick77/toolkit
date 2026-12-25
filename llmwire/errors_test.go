@@ -225,8 +225,8 @@ func TestRedactURL_DropsQueryAndUserinfo(t *testing.T) {
 		{"https://example.test/v1#frag", "https://example.test/v1"},
 		{"https://example.test/v1", "https://example.test/v1"},
 	} {
-		if got := RedactURL(tc.in); got != tc.want {
-			t.Errorf("RedactURL(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := redactURL(tc.in); got != tc.want {
+			t.Errorf("redactURL(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

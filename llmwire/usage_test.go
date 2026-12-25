@@ -60,18 +60,18 @@ func TestParseUsage_CacheWriteIsInsideThePrompt(t *testing.T) {
 
 	p := mustLookup(t, Default(), "gpt-6.2-sol")
 	// 3 x 2.00 + 6425 x 2.50 + 5 x 10.00 per million.
-	if cost, w := priceCall(p, write, nil, 200, testStart); cost.Provenance != FromTable || cost.NanoUSD != 16_118_500 {
+	if cost, w := priceCall(p, write, nil, testStart); cost.Provenance != FromTable || cost.NanoUSD != 16_118_500 {
 		t.Errorf("write cost = %+v %v", cost, w)
 	}
 	// 3 x 2.00 + 6425 x 0.10 + 5 x 10.00 per million.
-	if cost, w := priceCall(p, read, nil, 200, testStart); cost.Provenance != FromTable || cost.NanoUSD != 698_500 {
+	if cost, w := priceCall(p, read, nil, testStart); cost.Provenance != FromTable || cost.NanoUSD != 698_500 {
 		t.Errorf("read cost = %+v %v", cost, w)
 	}
 
 	// A 12-hour write bills at 5.00, above the lane: unpriced, not under-priced.
 	long := parseUsage(json.RawMessage(`{"input_tokens":200,"input_tokens_details":{"cache_write_tokens":100,` +
 		`"cache_write_tokens_details":{"ttl_12h_tokens":100}},"output_tokens":5}`))
-	if cost, w := priceCall(p, long, nil, 200, testStart); cost.Provenance != Unpriced || len(w) != 1 {
+	if cost, w := priceCall(p, long, nil, testStart); cost.Provenance != Unpriced || len(w) != 1 {
 		t.Errorf("12h write = %+v %v", cost, w)
 	}
 }
@@ -117,21 +117,21 @@ func TestPrice_CacheOverflowWarns(t *testing.T) {
 	if Tokens(beside.Input.NoCache) != 0 {
 		t.Errorf("no-cache lane = %d, want the clamp's 0", Tokens(beside.Input.NoCache))
 	}
-	cost, w := priceCall(p, beside, nil, 200, testStart)
+	cost, w := priceCall(p, beside, nil, testStart)
 	if cost.Provenance != FromTable || cost.NanoUSD == 0 || len(w) != 1 || w[0].Feature != "cost" {
 		t.Errorf("beside = %+v %v, want a table price and one cost warning", cost, w)
 	}
 
 	inside := parseUsage(json.RawMessage(`{"input_tokens":6428,"input_tokens_details":{"cache_write_tokens":6425,` +
 		`"cached_tokens":0},"output_tokens":5}`))
-	if _, w := priceCall(p, inside, nil, 200, testStart); len(w) != 0 {
+	if _, w := priceCall(p, inside, nil, testStart); len(w) != 0 {
 		t.Errorf("measured inside shape warned: %v", w)
 	}
 
 	opus := mustLookup(t, Default(), "claude-opus-5-5")
 	msgs := parseMessagesUsage(json.RawMessage(`{"input_tokens":4,"cache_creation_input_tokens":11215,` +
 		`"cache_read_input_tokens":300,"output_tokens":5}`))
-	if _, w := priceCall(opus, msgs, nil, 200, testStart); len(w) != 0 {
+	if _, w := priceCall(opus, msgs, nil, testStart); len(w) != 0 {
 		t.Errorf("Messages lanes warned: %v", w)
 	}
 }

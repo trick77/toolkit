@@ -454,7 +454,7 @@ func TestMessagesUsage_Lanes(t *testing.T) {
 		t.Errorf("write = %+v", write.Input)
 	}
 	p, _ := Default().Lookup("claude-opus-5-5")
-	cost, warnings := priceCall(p, write, nil, 200, testStart)
+	cost, warnings := priceCall(p, write, nil, testStart)
 	// 4 x 4.00 + 11215 x 5.00 + 4 x 20.00 per million = 56171 micro-USD,
 	// the figure the probe priced.
 	if cost.Provenance != FromTable || cost.NanoUSD != 56_171_000 || len(warnings) != 0 {
@@ -463,7 +463,7 @@ func TestMessagesUsage_Lanes(t *testing.T) {
 
 	long := parseMessagesUsage(json.RawMessage(`{"input_tokens":4,"cache_creation_input_tokens":100,` +
 		`"cache_creation":{"ephemeral_1h_input_tokens":100},"output_tokens":4}`))
-	cost, warnings = priceCall(p, long, nil, 200, testStart)
+	cost, warnings = priceCall(p, long, nil, testStart)
 	if cost.Provenance != Unpriced || len(warnings) != 1 || !strings.Contains(warnings[0].Details, "long-retention") {
 		t.Errorf("1h write = %+v %v", cost, warnings)
 	}

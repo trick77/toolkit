@@ -302,7 +302,7 @@ func TestExplain_CapBeforeGuardStillNamesTheHeaderStall(t *testing.T) {
 	// Headers came (the guard re-armed for the body): only the cap.
 	reading := newStallGuard(func() {}, time.Hour, stallHeaders)
 	defer reading.stop()
-	reading.arm(time.Hour, stallIdle)
+	reading.arm(time.Hour)
 	err = c.explain(context.Background(), call, reading, context.DeadlineExceeded)
 	if errors.Is(err, ErrNoResponseHeaders) || !errors.Is(err, ErrCallCap) {
 		t.Errorf("reading the body: %v, want the call cap alone", err)

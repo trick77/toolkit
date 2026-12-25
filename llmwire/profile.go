@@ -17,10 +17,10 @@ import (
 // assumption fail locally, before a request is sent, instead of arriving as a
 // 400 three network hops away — or worse, as a parameter silently ignored.
 //
-// Every field here is measured, not read. Where a vendor doc and a measurement
-// disagree the measurement wins; see FINDINGS.md, where six such disagreements
-// are recorded. A field whose value has not been measured is absent, and absent
-// means "assume nothing", never "assume the default".
+// Where a vendor doc and a measurement disagree the measurement wins; see
+// FINDINGS.md. Each entry in profiles.yaml says which of its facts were
+// measured and which are the vendor's. An absent field means "assume nothing",
+// never "assume the default".
 
 // Endpoint is the route a profile is for. It gates the whole request path, and
 // separating it means a tool or a temperature aimed at an embeddings model is
@@ -247,8 +247,7 @@ type Output struct {
 type Streaming struct {
 	Supported bool `yaml:"supported"`
 	// NeedsIncludeUsage: without stream_options.include_usage the endpoint
-	// reports no usage at all. Measured false on both direct endpoints in the
-	// registry; forced true behind a gateway that strips the usage chunk from
+	// reports no usage at all. Measured false on Z.ai and MiMo; forced true behind a gateway that strips the usage chunk from
 	// a client that did not ask for it.
 	NeedsIncludeUsage bool `yaml:"needs_include_usage"`
 	// AcceptsStreamOptions: whether the parameter may be sent. An endpoint that
@@ -272,13 +271,10 @@ type Embedding struct {
 	// DefaultDimensions is the length of a vector this model returns when the
 	// dimensions parameter is not sent. Required on an embeddings profile.
 	//
-	// It is here because it is a property of the MODEL, and because the callers
-	// need it before they ever make a call: a vector column, a similarity index
-	// and a stored corpus are all built to one width, and a model swapped for one
-	// of a different width silently invalidates every row already written. An
-	// application carrying its own copy of this number has two sources of truth
-	// for one fact, and nothing to compare them against — which is precisely the
-	// footgun this field removes.
+	// A caller sizes its vector column and index to this before the first call,
+	// and a model of another width silently invalidates every stored row. An
+	// application's own copy of the number would have nothing to be checked
+	// against.
 	DefaultDimensions int `yaml:"default_dimensions"`
 }
 
@@ -330,8 +326,8 @@ type Profile struct {
 	// WireModelID is what goes in the request body's "model" field, which is not
 	// always the ID a caller uses: behind a gateway it is the proxy's alias.
 	WireModelID string `yaml:"wire_model_id"`
-	// Provider names the host and account this model is reached through:
-	// zai, mimo, openai, litellm. It decides the environment variables
+	// Provider names the host and account this model is reached through, a key
+	// of the document's providers: table. It decides the environment variables
 	// FromEnv reads, LLMWIRE_<PROVIDER>_BASE_URL and _API_KEY, so two profiles
 	// on one host cannot name different variables. Lowercase letters and
 	// digits only; it is uppercased into the variable name.
@@ -393,11 +389,12 @@ type Profile struct {
 	FinishReasonsExtra []string `yaml:"finish_reasons_extra"`
 
 	// Verified says how this profile's facts were established. "measured" means
-	// a probe in eval_probe_test.go produced them; "source-derived" means they
+	// the model was probed (eval_*_test.go), each bit's comment in the document
+	// saying whether it was; "source-derived" means they
 	// were read from vendor source or documentation and never confirmed against
 	// a live endpoint. A reader must be able to tell the two apart at a glance.
 	Verified string `yaml:"verified"`
-	// Notes carries per-profile caveats into godoc and error messages.
+	// Notes are per-profile caveats for whoever reads the profile.
 	Notes string `yaml:"notes"`
 }
 
@@ -456,7 +453,7 @@ var derivedAllowedNestedKeys = map[string]map[string]bool{
 
 // resolve merges a base profile into this one.
 //
-// Identity and routing REPLACE: the wire model id, base URL and key variable are
+// Identity and routing REPLACE: the wire model id, provider and gateway are
 // properties of the route, so a derived entry overrides them outright.
 // Capabilities are INHERITED WHOLE and may not be restated — see
 // derivedAllowedKeys for why a merge would have to guess.
@@ -534,9 +531,6 @@ func (p Profile) resolve(base Profile) Profile {
 // a real endpoint, which is what makes them worth checking rather than
 // documenting.
 func (p Profile) validate() error {
-	if p.ID == "" {
-		return fmt.Errorf("profile has no id")
-	}
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("profile %q: "+format, append([]any{p.ID}, args...)...)
 	}
@@ -548,9 +542,6 @@ func (p Profile) validate() error {
 	}
 	if p.Endpoint != EndpointDecisions && p.Decision != (Decision{}) {
 		return bad("decision limits belong to a %q profile; this one is %q", EndpointDecisions, p.Endpoint)
-	}
-	if p.WireModelID == "" {
-		return bad("wire_model_id is empty; it is what goes on the wire and is not defaulted from id")
 	}
 	if p.Provider != "" && !providerName.MatchString(p.Provider) {
 		return bad("provider %q must be lowercase letters and digits, it becomes the LLMWIRE_<PROVIDER>_BASE_URL variable name", p.Provider)
@@ -593,15 +584,12 @@ func (p Profile) refuseChatCapabilities(bad func(string, ...any) error, what str
 	reasoningDeclared := r.Supported || r.EnabledByDefault || r.CanBeDisabled || r.Control != "" ||
 		len(r.EffortValues) > 0 || r.DefaultEffort != "" || r.StreamField != "" || r.BudgetParam != "" || r.LeaksCloseTag ||
 		r.Balanced != "" || r.Deep != "" || len(r.Overhead) > 0 || r.MinBudget != 0
-	t := p.Tools
-	toolsDeclared := t.Supported || t.Format != "" || len(t.ToolChoiceValues) > 0 ||
-		t.SupportsForcedChoice || t.SupportsParallel || t.RecoverInlineMarkup
 	for _, knob := range []struct {
 		declared bool
 		name     string
 	}{
 		{reasoningDeclared, "reasoning"},
-		{toolsDeclared, "tools"},
+		{p.Tools.declared(), "tools"},
 		{p.Temperature.declared(), "temperature"},
 		{p.TopP.declared(), "top_p"},
 		{p.Vision, "vision"},
@@ -644,10 +632,6 @@ func (p Profile) validateEmbeddings(bad func(string, ...any) error) error {
 	if p.WireAPI != "" {
 		return bad("an embeddings profile must not declare wire_api; it names a chat protocol")
 	}
-	// Required, not optional. A caller sizes a vector column and an index to
-	// this number before it ever makes a call, so leaving it absent would push
-	// the figure back into every application that uses the model — which is
-	// the duplication this field exists to end.
 	if p.Embedding.DefaultDimensions <= 0 {
 		return bad("an embeddings profile needs a positive default_dimensions; " +
 			"a caller sizes its vector storage to it before the first call")
@@ -722,6 +706,12 @@ func (p Profile) validateMessages(bad func(string, ...any) error) error {
 	return nil
 }
 
+// declared reports whether any tools field is set, `supported` included.
+func (t Tools) declared() bool {
+	return t.Supported || t.Format != "" || len(t.ToolChoiceValues) > 0 ||
+		t.SupportsForcedChoice || t.SupportsParallel || t.RecoverInlineMarkup
+}
+
 // declared reports whether any sampling field is set, `supported` included.
 func (s Sampling) declared() bool {
 	return s.Supported || s.ForcedValue != nil || s.RecommendedValue != nil || s.InertWhileReasoning
@@ -729,7 +719,7 @@ func (s Sampling) declared() bool {
 
 // validateSampling checks one sampling parameter's own consistency.
 func validateSampling(bad func(string, ...any) error, name string, s Sampling) error {
-	if !s.Supported && (s.ForcedValue != nil || s.RecommendedValue != nil || s.InertWhileReasoning) {
+	if !s.Supported && s.declared() {
 		// The value would be read by nothing: checkSampling drops the
 		// parameter before it looks at either, so the profile would describe a
 		// knob the request path never sends.
@@ -914,8 +904,7 @@ func (p Profile) validateChat(bad func(string, ...any) error) error {
 		if dup := firstDuplicate(t.ToolChoiceValues); dup != "" {
 			return bad("tool_choice_values lists %q twice", dup)
 		}
-	} else if len(t.ToolChoiceValues) > 0 || t.SupportsForcedChoice || t.SupportsParallel ||
-		t.Format != "" || t.RecoverInlineMarkup {
+	} else if t.declared() {
 		return bad("tools are unsupported but tool settings are declared")
 	}
 
@@ -990,7 +979,7 @@ func firstDuplicate(values []string) string {
 	return ""
 }
 
-// validateLimits is shared by both endpoint kinds.
+// validateLimits is shared by every endpoint kind.
 func (p Profile) validateLimits() error {
 	if p.Limits.Context < 0 || p.Limits.MaxOutput < 0 {
 		return fmt.Errorf("profile %q: limits must not be negative (context %d, max_output %d)",
@@ -1001,20 +990,6 @@ func (p Profile) validateLimits() error {
 			p.ID, p.Limits.MaxOutput, p.Limits.Context)
 	}
 	return nil
-}
-
-// String renders a profile for an error message: enough to identify which
-// deployment is meant, without dumping the whole struct.
-func (p Profile) String() string {
-	var b strings.Builder
-	b.WriteString(p.ID)
-	if p.WireModelID != p.ID {
-		fmt.Fprintf(&b, " (wire: %s)", p.WireModelID)
-	}
-	if p.Gateway != "" {
-		fmt.Fprintf(&b, " via %s", p.Gateway)
-	}
-	return b.String()
 }
 
 // clone returns a deep-enough copy that a caller mutating the result cannot

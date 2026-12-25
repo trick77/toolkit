@@ -3,10 +3,8 @@ package llmwire
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Every call ends in one log line and one stats update, from the same
@@ -58,7 +56,7 @@ func (c *Client) logCall(s callSummary) {
 		req := pl.req
 		attrs = append(attrs, "wire_api", string(pl.profile.WireAPI), "messages", len(req.Messages), "tools", len(req.Tools))
 		if req.MaxTokens != nil {
-			attrs = append(attrs, "max_tokens", *req.MaxTokens, "cap_param", pl.capParam)
+			attrs = append(attrs, "max_tokens", *req.MaxTokens, "cap_param", pl.profile.MaxTokensParam)
 		}
 		if req.MaxAnswerTokens != nil {
 			// max_tokens above is the wire cap it became.
@@ -214,12 +212,7 @@ func tokensPerSecond(s callSummary) float64 {
 	if out == 0 {
 		return 0
 	}
-	var window time.Duration
-	if s.timing.FirstData > 0 {
-		window = s.timing.Total - s.timing.FirstData
-	} else {
-		window = s.timing.Total
-	}
+	window := s.timing.Total - s.timing.FirstData
 	if window <= 0 {
 		return 0
 	}
@@ -297,25 +290,6 @@ func (c *Client) Stats() Stats {
 		out.Models[k] = *v
 	}
 	return out
-}
-
-// LogValue renders the stats as one line of flat attributes per model, for a
-// shutdown or periodic summary from the application's own logger.
-func (s Stats) LogValue() slog.Value {
-	names := sortedKeys(s.Models)
-	attrs := make([]slog.Attr, 0, len(names))
-	for _, name := range names {
-		m := s.Models[name]
-		attrs = append(attrs, slog.Group(name,
-			"calls", m.Calls, "errors", m.Errors, "closed", m.Closed,
-			"input_tokens", m.InputTokens, "cache_read_tokens", m.CacheReadTokens,
-			"cache_write_tokens", m.CacheWriteTokens,
-			"output_tokens", m.OutputTokens, "reasoning_tokens", m.ReasoningTokens,
-			"cost_usd", usdString(m.CostNanoUSD),
-			"unpriced_calls", m.UnpricedCalls, "unreported_calls", m.UnreportedCalls,
-		))
-	}
-	return slog.GroupValue(attrs...)
 }
 
 // usdString is the one log rendering of a nano-USD figure: six decimals,

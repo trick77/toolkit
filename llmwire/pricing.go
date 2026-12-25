@@ -17,10 +17,7 @@ import (
 // Pricing.
 //
 // ONE unit, always: USD, at the vendor's published pay-as-you-go list rate.
-// Subscription flat rates are deliberately not modelled. A call actually billed
-// as plan credits on a token-plan host still reports the list USD rate here,
-// because a credit figure is not comparable between models and reporting nothing
-// at all leaves a budget cap with nothing to check.
+// Subscription flat rates are deliberately not modelled.
 //
 // TWO sources, no third: this table, embedded in profiles.yaml, and a gateway's
 // own per-call figure, read from usage.cost in the body first and from its
@@ -28,9 +25,6 @@ import (
 // fetch and no caller-supplied rate map — that would buy a network call, a
 // cache, a staleness window and a fallback table, and this table IS the fallback
 // table. A stale rate is fixed by a library release, deliberately.
-//
-// Integer arithmetic end to end. A float total drifts in the digits displayed,
-// which is exactly where a billing figure is read.
 
 // Cost is what one call cost.
 //
@@ -120,107 +114,37 @@ const nanoPerUSD = 1_000_000_000
 //
 // Never through float64: 0.0036 has no exact binary representation, so the
 // integer that came out would depend on the rounding of the very value a test
-// pins. yaml.Node.Value hands over the characters the author typed, and the
-// conversion below is a digit shift.
+// pins. yaml.Node.Value hands over the characters the author typed.
 func (r *rate) UnmarshalYAML(node *yaml.Node) error {
 	s := strings.TrimSpace(node.Value)
 	if s == "" {
 		return fmt.Errorf("empty rate")
 	}
-	neg := strings.HasPrefix(s, "-")
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "-"), "+")
-
-	intPart, fracPart, _ := strings.Cut(s, ".")
-	if intPart == "" && fracPart == "" {
-		// "." or "-." on their own: a stray character, not a free lane.
+	if !finiteDecimal.MatchString(s) {
 		return fmt.Errorf("rate %q is not a decimal number", node.Value)
 	}
-	if intPart == "" {
-		intPart = "0"
+	// Legal YAML and unreadable in a price table: refusing it keeps every rate
+	// in the file comparable by eye against the vendor's page, which is the only
+	// way the hand cross-check works.
+	if strings.ContainsAny(s, "eE") {
+		return fmt.Errorf("rate %q: write the decimal the vendor publishes, not scientific notation",
+			node.Value)
 	}
-	if !allDigits(intPart) || (fracPart != "" && !allDigits(fracPart)) {
-		// The exponent form is legal YAML and unreadable in a price table, so it
-		// gets its own message: refusing it keeps every rate in the file
-		// comparable by eye against the vendor's page, which is the only way the
-		// hand cross-check works. Checked here rather than up front, so a word
-		// that merely contains an "e" is reported as what it is.
-		if isExponentForm(s) {
-			return fmt.Errorf("rate %q: write the decimal the vendor publishes, not scientific notation",
-				node.Value)
-		}
+	v, ok := new(big.Rat).SetString(s)
+	if !ok {
 		return fmt.Errorf("rate %q is not a decimal number", node.Value)
 	}
-	// Nine fractional digits is exactly nano precision. A tenth cannot be
-	// represented, so it is refused rather than rounded away: a silently dropped
-	// digit in a price is the same class of failure as a silently dropped
-	// parameter.
-	if len(fracPart) > 9 {
-		return fmt.Errorf("rate %q has more than 9 decimal places, which is finer than nano-USD", node.Value)
+	v.Mul(v, new(big.Rat).SetInt64(nanoPerUSD))
+	// Refused rather than rounded away: a silently dropped digit in a price is
+	// the same class of failure as a silently dropped parameter.
+	if !v.IsInt() {
+		return fmt.Errorf("rate %q is finer than nano-USD", node.Value)
 	}
-	frac := fracPart + strings.Repeat("0", 9-len(fracPart))
-
-	whole, err := parseDigits(intPart)
-	if err != nil {
-		return fmt.Errorf("rate %q: %w", node.Value, err)
-	}
-	fracVal, err := parseDigits(frac)
-	if err != nil {
-		return fmt.Errorf("rate %q: %w", node.Value, err)
-	}
-	// Checked here too, not only inside parseDigits: the scaling multiply is where
-	// a plausible-looking integer part overflows, and some wrapped values come back
-	// POSITIVE — a silently wrong rate that the negative-rate check never sees.
-	if whole > (1<<62)/nanoPerUSD {
+	if !v.Num().IsInt64() {
 		return fmt.Errorf("rate %q is too large to hold in nano-USD", node.Value)
 	}
-	v := whole*nanoPerUSD + fracVal
-	if neg {
-		v = -v
-	}
-	*r = rate(v)
+	*r = rate(v.Num().Int64())
 	return nil
-}
-
-// isExponentForm reports whether s looks like 1.5e-01: a decimal mantissa, an
-// e, and a signed integer exponent.
-func isExponentForm(s string) bool {
-	mant, exp, found := strings.Cut(strings.ToLower(s), "e")
-	if !found {
-		return false
-	}
-	intPart, fracPart, _ := strings.Cut(mant, ".")
-	if intPart != "" && !allDigits(intPart) {
-		return false
-	}
-	if fracPart != "" && !allDigits(fracPart) {
-		return false
-	}
-	exp = strings.TrimPrefix(strings.TrimPrefix(exp, "-"), "+")
-	return allDigits(exp)
-}
-
-func allDigits(s string) bool {
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return len(s) > 0
-}
-
-// parseDigits converts an all-digit string, refusing an overflow rather than
-// wrapping: a wrapped rate could come out negative, and a negative rate credits
-// the caller for tokens they spent.
-func parseDigits(s string) (int64, error) {
-	var v int64
-	for _, c := range s {
-		d := int64(c - '0')
-		if v > (1<<62)/10 {
-			return 0, fmt.Errorf("value is too large")
-		}
-		v = v*10 + d
-	}
-	return v, nil
 }
 
 // CostBlock is one model's published rate, per lane.
@@ -386,52 +310,39 @@ func (b *CostBlock) validateTiers(bad func(string, ...any) error) error {
 // streamed call a confident zero, and a budget cap on it never tripped.
 // usage.cost in the body is the only lane; without it the call is Unpriced,
 // the warning naming the flag.
-func priceStream(p *Profile, u Usage, status int, at time.Time) (Cost, []Warning) {
-	return priceCall(p, u, nil, status, at)
+func priceStream(p *Profile, u Usage, at time.Time) (Cost, []Warning) {
+	return priceCall(p, u, nil, at)
 }
 
 // priceCall prices one completed call.
 //
 // One entry point for both lanes, so the rule that a gateway route is NEVER
 // priced from the table is enforced in a single place rather than at four call
-// sites. hdr and status are the response's; at is the clock value captured at
-// request start.
+// sites. hdr is the response's; at is the clock value captured at request start.
 //
 // The returned Cost is always meaningful — its zero value is Unpriced — and the
 // returned warnings belong on the call's own []Warning.
-func priceCall(p *Profile, u Usage, hdr http.Header, status int, at time.Time) (Cost, []Warning) {
-	unpriced := func(format string, args ...any) (Cost, []Warning) {
-		return unpricedCost(at, format, args...)
-	}
-
-	// Defensive, and load-bearing: a gateway sends the cost header even on some
-	// failures, and "0" under a non-2xx means ERRORED, not free. Callers are not
-	// supposed to price an error path at all, and this is where that can never be
-	// misread.
-	if status < 200 || status >= 300 {
-		return Cost{AppliedAt: at}, nil
-	}
-
+func priceCall(p *Profile, u Usage, hdr http.Header, at time.Time) (Cost, []Warning) {
 	if p.Gateway != "" {
 		return priceFromGateway(p, u, hdr, at)
 	}
 	if p.Cost == nil {
-		return unpriced("no verified rate for model %q; the cost is unknown, not zero", p.ID)
+		return unpricedCost(at, "no verified rate for model %q; the cost is unknown, not zero", p.ID)
 	}
 	// A total that was never reported makes the call unpriceable. Treating a
 	// missing count as zero would under-report, and under-reporting is what
 	// silently raises the ceiling a budget cap enforces.
 	if u.Input.Total == nil {
-		return unpriced("model %q reported no prompt tokens, so the call cannot be priced", p.ID)
+		return unpricedCost(at, "model %q reported no prompt tokens, so the call cannot be priced", p.ID)
 	}
 	if p.Endpoint == EndpointChat && u.Output.Total == nil {
-		return unpriced("model %q reported no completion tokens, so the call cannot be priced", p.ID)
+		return unpricedCost(at, "model %q reported no completion tokens, so the call cannot be priced", p.ID)
 	}
 	if Tokens(u.longCacheWrite) > 0 {
 		// Only reachable through ExtraBody (cache_control with ttl 1h on
 		// Messages, a 12-hour prompt cache retention on OpenAI): llmwire asks
 		// for neither.
-		return unpriced("model %q wrote %d tokens to the long-retention cache, which bills above the cache_write rate "+
+		return unpricedCost(at, "model %q wrote %d tokens to the long-retention cache, which bills above the cache_write rate "+
 			"this table holds", p.ID, *u.longCacheWrite)
 	}
 
@@ -464,7 +375,7 @@ func priceCall(p *Profile, u Usage, hdr http.Header, status int, at time.Time) (
 	// million tokens per rate, and a thousand for the tier.
 	nano, err := ceilDivBig(in.Add(in, out), big.NewInt(1_000_000*1_000))
 	if err != nil {
-		return unpriced("model %q: the call is too large to price: %v", p.ID, err)
+		return unpricedCost(at, "model %q: the call is too large to price: %v", p.ID, err)
 	}
 
 	cost := Cost{
@@ -540,10 +451,6 @@ const litellmCostHeader = "x-litellm-response-cost"
 // it — the gateway puts the number on usage.cost instead, behind
 // litellm_settings.include_cost_in_streaming_usage.
 //
-// json.Number, so the literal text reaches parseReportedCost and big.Rat converts
-// it exactly. Decoding into a float64 first would round the value before the
-// function whose whole purpose is not rounding it ever sees it.
-//
 // Returns ok=false when the field is absent, which is not an error: a gateway
 // without the setting simply does not send it. A present-but-unusable value IS an
 // error, and never degrades to zero.
@@ -565,20 +472,17 @@ func costFromUsageBody(u Usage) (nano int64, ok bool, err error) {
 	// decode, and treating that as "absent" would hand a non-streamed call to the
 	// header lane, a figure the body contradicts, with no warning. Present in any
 	// shape means present; parseReportedCost decides whether it is usable.
-	raw := strings.TrimSpace(string(body.Cost))
-	if raw == "" || isJSONNull([]byte(raw)) {
+	if !jsonPresent(body.Cost) {
 		return 0, false, nil
 	}
+	raw := strings.TrimSpace(string(body.Cost))
 	// A JSON string carries the same decimal a bare number would, so the quotes
 	// come off and the value is judged on its text either way.
 	if unquoted, qErr := strconv.Unquote(raw); qErr == nil {
 		raw = unquoted
 	}
 	nano, err = parseReportedCost(raw)
-	if err != nil {
-		return 0, true, err
-	}
-	return nano, true, nil
+	return nano, true, err
 }
 
 // priceFromGateway reads a proxy's reported cost.
@@ -594,24 +498,21 @@ func costFromUsageBody(u Usage) (nano int64, ok bool, err error) {
 // include_cost_in_usage) they are the same
 // number anyway.
 func priceFromGateway(p *Profile, u Usage, hdr http.Header, at time.Time) (Cost, []Warning) {
-	warn := func(format string, args ...any) (Cost, []Warning) {
-		return unpricedCost(at, format, args...)
-	}
 	if nano, ok, err := costFromUsageBody(u); ok {
 		if err != nil {
-			return warn("gateway %q reported an unusable cost on usage.cost: %v", p.Gateway, err)
+			return unpricedCost(at, "gateway %q reported an unusable cost on usage.cost: %v", p.Gateway, err)
 		}
 		return Cost{NanoUSD: nano, Provenance: Reported, AppliedAt: at}, nil
 	}
 	raw := hdr.Get(litellmCostHeader)
 	if raw == "" || isNoneLiteral(raw) {
-		return warn("gateway %q reported no cost for model %q (a stream sends it on usage.cost, "+
+		return unpricedCost(at, "gateway %q reported no cost for model %q (a stream sends it on usage.cost, "+
 			"and only with include_cost_in_streaming_usage set), so the cost is unknown, not zero",
 			p.Gateway, p.ID)
 	}
 	nano, err := parseReportedCost(raw)
 	if err != nil {
-		return warn("gateway %q reported an unusable cost %q: %v", p.Gateway, raw, err)
+		return unpricedCost(at, "gateway %q reported an unusable cost %q: %v", p.Gateway, raw, err)
 	}
 	return Cost{NanoUSD: nano, Provenance: Reported, AppliedAt: at}, nil
 }

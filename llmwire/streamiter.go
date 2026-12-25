@@ -41,7 +41,9 @@ type StreamEvent struct {
 	// Text is the content or reasoning delta.
 	Text string
 	// Index, ID, Name and ArgumentsDelta describe a tool-call fragment. ID and
-	// Name are present on the first fragment only.
+	// Name come with the first one; a call recovered from markup repeats the
+	// ID, and sometimes the Name, on its last. Assign both by Index, never
+	// append.
 	Index          int
 	ID             string
 	Name           string
@@ -87,12 +89,12 @@ type Stream struct {
 // ChatStream starts a streaming completion.
 //
 // The returned warnings are the VALIDATION warnings, available before any byte is
-// consumed so a caller who wants to abort on a coercion can. Pricing cannot run
-// until usage arrives, so the complete set — validation plus pricing — comes from
+// consumed so a caller who wants to abort on a coercion can. Usage and inline
+// tool calls are known only at the end, so the complete set comes from
 // Warnings() after Next() returns false.
 func (c *Client) ChatStream(ctx context.Context, req ChatRequest) (*Stream, []Warning, error) {
 	if c.routes != nil {
-		return c.routedChatStream(ctx, req)
+		return routed(ctx, c, req.Model, req, (*Client).ChatStream)
 	}
 	pl, warnings, err := c.plan(req, true)
 	if err != nil {
@@ -109,8 +111,6 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest) (*Stream, []Wa
 
 	x, timing, hdr, err := c.openStream(ctx, pl.route(), body)
 	if err != nil {
-		// The proxy's call id is worth most on a rejection: it is what
-		// matches this failure to the gateway's own log.
 		sum.gateway, _ = parseGatewayHeaders(hdr)
 		sum.err, sum.timing = err, timing
 		c.finish(sum)
@@ -168,9 +168,6 @@ func (s *Stream) read(pl *wirePlan, at time.Time) {
 	// cut is exactly the one whose call id has to reach the log.
 	var gwWarnings []Warning
 	res.Gateway, gwWarnings = parseGatewayHeaders(resp.Header)
-	// The cost header describes no stream (see priceStream): its text must
-	// not reach a log line beside an Unpriced cost as if it were the figure.
-	res.Gateway.ResponseCost = ""
 	switch {
 	case stopped:
 		err = nil
@@ -187,7 +184,7 @@ func (s *Stream) read(pl *wirePlan, at time.Time) {
 	// for. Where nothing arrived priceStream says Unpriced with a warning,
 	// which is the contract: a zero cost is never silent.
 	var priceWarnings []Warning
-	res.Usage.Cost, priceWarnings = priceStream(pl.profile, res.Usage, resp.StatusCode, at)
+	res.Usage.Cost, priceWarnings = priceStream(pl.profile, res.Usage, at)
 	priceWarnings = append(priceWarnings, gwWarnings...)
 
 	// Reported from the locals: s.res and s.err are written under the mutex
@@ -292,10 +289,7 @@ func (s *Stream) Err() error {
 
 // Collect drains the stream: every content delta goes to onDelta as it
 // arrives, in order, and the assembled result comes back once the stream
-// ends. It is the loop every consumer that does not need the event kinds was
-// writing by hand — Next, switch on Kind, keep the finish reason, then read
-// Usage — and getting subtly different: one forgot the usage frame follows
-// the finish, another read Usage before Next returned false.
+// ends, usage included. For callers that do not need the event kinds.
 //
 // The result is returned WITH the error. A stream cut after its usage frame,
 // or after content the reader has already seen, was paid for; a caller that
@@ -326,9 +320,10 @@ func (s *Stream) Usage() Usage {
 	return s.Result().Usage
 }
 
-// Warnings returns the validation warnings plus anything the stream produced as it
-// finished, which in practice means pricing. It is the union, not only the late
-// ones, so a caller who checks one place gets everything.
+// Warnings returns the validation warnings plus what the stream produced as it
+// finished: inline tool-call recovery, gateway and pricing. Complete once Next
+// has returned false. It is the union, not only the late ones, so a caller who
+// checks one place gets everything.
 func (s *Stream) Warnings() []Warning {
 	s.mu.Lock()
 	defer s.mu.Unlock()

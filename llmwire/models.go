@@ -79,10 +79,8 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelEntry, []Warning, error
 		return nil, nil, err
 	}
 	// Anthropic's listing is paged (has_more, last_id; 20 rows unless asked).
-	// Followed only when the first page says so, so the OpenAI-shaped listings,
-	// which send neither, see the one plain GET they always did. Each page has
-	// the call cap, as every exchange does; no page starts once the listing has
-	// spent it. A cursor is followed once, and a row whose id an earlier page
+	// Followed only when the first page says so: the OpenAI-shaped listings
+	// send neither and see one plain GET. A cursor is followed once, and a row whose id an earlier page
 	// carried is not added again, so a server that ignores after_id, or
 	// cycles, adds nothing twice. (An alias split over a page boundary loses
 	// its second row; Anthropic, the one paged listing, has one row per id.)
@@ -178,7 +176,6 @@ func parseModelsPage(redact redactor, raw json.RawMessage) (_ []ModelEntry, _ []
 	return entries, warnings, w.HasMore, next, nil
 }
 
-// parseModelRows decodes the rows of one page.
 func parseModelRows(rows []json.RawMessage) ([]ModelEntry, []Warning) {
 	var warnings []Warning
 	out := make([]ModelEntry, 0, len(rows))

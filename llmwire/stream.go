@@ -87,11 +87,6 @@ type streamDelta struct {
 	ToolCalls []toolCallDelta `json:"tool_calls"`
 }
 
-// reasoningText returns whichever reasoning spelling this endpoint used.
-func (d streamDelta) reasoningText() string {
-	return reasoningSpelling(d.ReasoningContent, d.Reasoning)
-}
-
 // reasoningSpelling picks the reasoning text from the two field names
 // servers use for the same channel: reasoning_content wins if an endpoint
 // somehow sends both. Shared by the stream and the non-streaming decoder so
@@ -338,7 +333,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		// Measured before re-arming, so the recorded gap is the real silence
 		// the guard had to tolerate.
 		meter.frame(&res)
-		guard.arm(idle, stallIdle)
+		guard.arm(idle)
 
 		if payload == doneMarker {
 			res.Done = true
@@ -350,9 +345,6 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 			continue
 		}
 
-		// A failure that arrived after the 200. Surfaced, not skipped: this
-		// frame carries no choices, so ignoring it yields a clean empty stream
-		// and the caller reports success with no answer.
 		if jsonPresent(chunk.Error) {
 			frameErr = parseAPIErrorWith(redact, 0, chunk.Error)
 			break
@@ -366,7 +358,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 				// output than the model produced.
 				res.Chars += int64(utf8.RuneCountInString(ch.Delta.Content))
 			}
-			if r := ch.Delta.reasoningText(); r != "" {
+			if r := reasoningSpelling(ch.Delta.ReasoningContent, ch.Delta.Reasoning); r != "" {
 				gated(reasoningGate, evReasoning, r, &reasoning)
 			}
 			for _, tc := range ch.Delta.ToolCalls {
@@ -402,10 +394,9 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 			}
 		}
 
-		// Keep the last usage actually REPORTED, not the last one seen — the
-		// finish_reason chunk commonly rides along with "usage": null. An
-		// object with nothing countable stays only until a reported one comes:
-		// its bytes are the evidence, and a gateway's cost may be in them.
+		// An object with nothing countable stays only until a reported one
+		// comes: its bytes are the evidence, and a gateway's cost may be in
+		// them.
 		if u := parseUsage(chunk.Usage); u.Reported() || (u.Raw != nil && !res.Usage.Reported()) {
 			res.Usage = u
 		}
@@ -532,7 +523,7 @@ func emitter(sink func(streamEvent)) func(streamEvent) {
 func widenForTools(idle *time.Duration, bounds streamBounds, guard *stallGuard) {
 	if bounds.toolIdle > 0 && *idle != bounds.toolIdle {
 		*idle = bounds.toolIdle
-		guard.arm(*idle, stallIdle)
+		guard.arm(*idle)
 	}
 }
 
@@ -575,12 +566,6 @@ func (m *frameMeter) frame(res *StreamResult) {
 	// blank separator, so counting lines reports double, and a log saying 824
 	// for a 412-chunk stream is one nobody can reconcile.
 	res.Events++
-}
-
-// isJSONNull reports whether raw is the literal null, so a `"error": null` field
-// is not mistaken for a reported error.
-func isJSONNull(raw json.RawMessage) bool {
-	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
 // jsonPresent reports whether raw carries a value: neither absent nor the
@@ -629,25 +614,19 @@ func newStallGuard(cancel context.CancelFunc, d time.Duration, reason string) *s
 	return g
 }
 
-// arm resets the deadline and the reason it would report. It is a no-op once
-// the guard has fired: the request is already being cancelled, and re-arming
-// would leave a cancelled call looking healthy.
+// arm resets the deadline, for idleness from here on. It is a no-op once the
+// guard has fired: the request is already being cancelled, and re-arming would
+// leave a cancelled call looking healthy.
 //
 // The deadline is recorded as a timestamp, not merely handed to Reset, because
 // Reset alone is not enough — see fire.
-//
-// Only stallIdle reaches reason today, but stallHeaders is the other half of
-// the pair and the message ends up in the user-visible timeout error, so the
-// parameter stays.
-//
-//nolint:unparam // reason is the stall message, not a constant
-func (g *stallGuard) arm(d time.Duration, reason string) {
+func (g *stallGuard) arm(d time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.fired {
 		return
 	}
-	g.pending = reason
+	g.pending = stallIdle
 	g.bound = d
 	g.deadline = time.Now().Add(d)
 	g.timer.Reset(d)

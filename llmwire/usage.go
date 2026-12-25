@@ -27,10 +27,9 @@ import (
 //     against api.openai.com, 2026-11-20: a cold 6428-token prompt reported
 //     cache_write_tokens 6425 and cached_tokens 0, the identical second call
 //     cached_tokens 6425 and cache_write_tokens 0, input_tokens 6428 both
-//     times (gpt-6-luna on /decisions the same, 2026-12-18). Written tokens bill at the cache_write rate, so they come out of
-//     the full-rate lane like reads do. This replaced an ASSUMPTION that
-//     writes sat beside the total, which no endpoint had reported until then.
-//     The 12-hour retention bills above the cache_write rate (ttl_12h_tokens
+//     times (gpt-6-luna on /decisions the same, 2026-12-18). Written tokens
+//     bill at the cache_write rate, so they come out of the full-rate lane
+//     like reads do. The 12-hour retention bills above the cache_write rate (ttl_12h_tokens
 //     in cache_write_tokens_details): pricing refuses a call carrying any.
 //
 // The Messages protocol is the other shape, and MEASURED: input_tokens is the
@@ -43,9 +42,8 @@ import (
 
 // Timing is where one call's wall-clock went, measured with the client's clock
 // (Config.Now) from the instant the request was handed to the transport. It is
-// returned, never logged: a log line is invisible to the caller, and the caller
-// is the one with the retry loop, the queue and the batch these figures belong
-// to. What it adds over a time.Since around the call is the split only the
+// returned as well as logged: the caller is the one with the retry loop, the
+// queue and the batch these figures belong to. What it adds over a time.Since around the call is the split only the
 // transport can see, which lines up with the three bounds the client arms:
 // Headers against HeaderTimeout, FirstData minus Headers against IdleTimeout
 // (the idle guard is only armed once headers are in), Total against
@@ -84,8 +82,8 @@ type Usage struct {
 	// reported is whether the wire object carried any count at all; the stream
 	// parser picks which usage chunk to keep by it. Held here rather than
 	// re-derived from the lanes because a bare {"total_tokens":N} is reported
-	// and yields no lane: this type has no total lane. Unexported so a caller-built Usage{} reads as not reported —
-	// which also means it does NOT survive a JSON round trip of this struct.
+	// and yields no lane: this type has no total lane. Unexported so a
+	// caller-built Usage{} reads as not reported — which also means it does NOT survive a JSON round trip of this struct.
 	// The tags above exist for logging and fixtures, not for reconstruction;
 	// a Usage rebuilt from JSON answers Reported() false whatever it carries.
 	reported bool
@@ -111,9 +109,8 @@ type Usage struct {
 // call can be counted": a bare {"total_tokens":N} is reported and yields no
 // lane. A consumer recording per-call figures gates on Total()'s ok, or a
 // call arrives in its ledger as 0/0 and reads as free. A malformed object
-// keeps its bytes in Raw and is NOT reported. Every consumer that counts
-// "how many of my calls were accounted for" needs exactly this and was
-// re-deriving it from the lane pointers.
+// keeps its bytes in Raw and is NOT reported. It is for counting how many
+// calls were accounted for.
 func (u Usage) Reported() bool { return u.reported }
 
 // Total is prompt plus completion — the OpenAI-compatible total_tokens, which
@@ -124,21 +121,14 @@ func (u Usage) Total() (total int64, ok bool) {
 	if u.Input.Total == nil && u.Output.Total == nil {
 		return 0, false
 	}
-	if u.Input.Total != nil {
-		total += *u.Input.Total
-	}
-	if u.Output.Total != nil {
-		total += *u.Output.Total
-	}
-	return total, true
+	return Tokens(u.Input.Total) + Tokens(u.Output.Total), true
 }
 
 // Tokens reads one lane for a log line or a running total: the count, or 0
 // when the endpoint did not report it. The pointer exists so that "not
 // reported" and "reported zero" stay distinct — a consumer that needs the
 // distinction checks nil or Reported() itself; one that is about to print or
-// sum the number does not, and every such consumer was carrying its own
-// three-line copy of this. Exported for the same reason Truncate is.
+// sum the number does not. Exported for the same reason Truncate is.
 func Tokens(lane *int64) int64 {
 	if lane == nil {
 		return 0
@@ -301,10 +291,7 @@ func subClamped(total, part *int64) *int64 {
 	}
 	v := *total
 	if part != nil {
-		v -= *part
-		if v < 0 {
-			v = 0
-		}
+		v = max(v-*part, 0)
 	}
 	return &v
 }

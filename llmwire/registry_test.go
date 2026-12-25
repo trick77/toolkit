@@ -250,7 +250,7 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 			`{"input_tokens":6556,"input_tokens_details":{"cached_tokens":6404,"cache_write_tokens":0,` +
 				`"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}},"output_tokens":0}`: 79_240,
 		} {
-			cost, warnings := priceCall(p, parseUsage([]byte(usage)), nil, 200, testStart)
+			cost, warnings := priceCall(p, parseUsage([]byte(usage)), nil, testStart)
 			if cost.Provenance != FromTable || cost.NanoUSD != want || len(warnings) != 0 {
 				t.Errorf("DecideCacheContainment: cost %+v, warnings %v, want %d", cost, warnings, want)
 			}
@@ -836,39 +836,6 @@ func mustLookup(t *testing.T, reg *Registry, id string) *Profile {
 		t.Fatalf("Lookup(%q): %v", id, err)
 	}
 	return p
-}
-
-// String is what names a deployment in an error message, so it has to
-// distinguish a model reached directly from the same model reached through a
-// proxy under an alias.
-func TestProfile_String(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		p    Profile
-		want string
-	}{
-		{
-			name: "direct model",
-			p:    Profile{ID: "glm-5.3-flash", WireModelID: "glm-5.3-flash"},
-			want: "glm-5.3-flash",
-		},
-		{
-			name: "alias behind a gateway",
-			p:    Profile{ID: "gw/gpt", WireModelID: "alias/gpt", Gateway: "litellm"},
-			want: "gw/gpt (wire: alias/gpt) via litellm",
-		},
-		{
-			name: "alias with no gateway named",
-			p:    Profile{ID: "a", WireModelID: "b"},
-			want: "a (wire: b)",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.p.String(); got != tc.want {
-				t.Errorf("String() = %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 // The defaults applied at load are deliberately few: a default is only safe

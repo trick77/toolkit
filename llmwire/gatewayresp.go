@@ -55,13 +55,7 @@ type Gateway struct {
 	// GAUGE the proxy maintains across every call made with the key, not a
 	// per-call amount: show it, never add it up. nil when absent or unusable.
 	KeySpendNanoUSD *int64
-	// ResponseCost is the per-call cost header verbatim, for a log line. The
-	// parsed figure is Usage.Cost; this is the text that produced it, or the
-	// literal "None" an older proxy sends for a deployment it cannot price,
-	// which is exactly what an operator needs to see. Always empty on a
-	// stream: the header there describes no call (priceStream).
-	ResponseCost string
-	// Cost is the proxy's split of that figure. Always empty on a stream,
+	// Cost is the proxy's split of the per-call cost. Always empty on a stream,
 	// whatever the proxy sent: LiteLLM has shipped the stream's total header
 	// as "0", and a lane read there would be a confident zero for a paid call.
 	Cost GatewayCost
@@ -119,7 +113,6 @@ func parseGatewayHeaders(hdr http.Header) (Gateway, []Warning) {
 	g := Gateway{
 		CallID:          hdr.Get(litellmCallIDHeader),
 		ModelName:       hdr.Get(litellmModelHeader),
-		ResponseCost:    hdr.Get(litellmCostHeader),
 		Version:         hdr.Get(litellmVersionHeader),
 		KeySpendNanoUSD: headerUSD(hdr, litellmKeySpendHeader, "key_spend", "key spend", &warnings),
 	}

@@ -555,7 +555,7 @@ func TestProbe_MessagesStreamFrames(t *testing.T) {
 				}
 				maxGap = max(maxGap, now.Sub(lastData))
 				lastData = now
-				x.guard.arm(c.idle, stallIdle)
+				x.guard.arm(c.idle)
 				if ev.Type == "message_delta" {
 					t.Logf("message_delta: %s", line)
 					theMeter.record(model, parseMessagesUsage(ev.Usage))

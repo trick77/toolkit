@@ -151,9 +151,6 @@ func TestStats_sumPerModel(t *testing.T) {
 	if c.Stats().Models["glm-5.3-flash"].Calls != 3 {
 		t.Error("Stats handed out its own map")
 	}
-	var buf bytes.Buffer
-	slog.New(slog.NewTextHandler(&buf, nil)).Info("summary", "llmwire", c.Stats())
-	wantAll(t, buf.String(), "llmwire.glm-5.3-flash.calls=3", "llmwire.glm-5.3-flash.cost_usd=0.000131")
 }
 
 // A body that will not marshal is a failed call, not a call that never

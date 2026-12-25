@@ -106,10 +106,9 @@ func firstInlineMarker(s string) int {
 	return first
 }
 
-// cutAtFirstInlineMarker truncates s at the earliest inline marker, mirroring what
-// the gate withholds live. It is the safety net for a block that failed to parse
-// (truncated or malformed): the parser leaves that markup in place, and this keeps
-// it out of the returned text. A no-op when no marker is present.
+// cutAtFirstInlineMarker truncates s at the earliest inline marker, exactly what
+// the gate withholds live, whether or not the block parsed. A no-op when no
+// marker is present.
 func cutAtFirstInlineMarker(s string) string {
 	cut := firstInlineMarker(s)
 	if cut < 0 {

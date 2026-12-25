@@ -145,17 +145,8 @@ type RateLimitError struct {
 // Unwrap exposes the embedded *APIError to errors.As.
 //
 // Embedding alone is not enough and the difference is silent: errors.As matches
-// on the dynamic type or on what Unwrap returns, and *RateLimitError is neither
-// an *APIError nor, without this, wrapping one. So
-//
-//	var apiErr *APIError
-//	errors.As(err, &apiErr)
-//
-// returned FALSE for exactly one status — 429 — while succeeding for every other
-// refusal. A caller rendering "failed with status %d" from that check therefore
-// dropped the one status worth retrying on, and the only visible symptom was a
-// differently-worded log line. The first consumer to migrate hit it, and it would
-// have been a per-repo rediscovery otherwise.
+// on the dynamic type or on what Unwrap returns, so without this a 429, the one
+// status worth retrying on, would alone not match *APIError.
 func (e *RateLimitError) Unwrap() error { return e.APIError }
 
 // classify maps an HTTP status onto a sentinel. Deliberately coarse: the
@@ -220,10 +211,8 @@ func bodySnippet(redact redactor, raw []byte) string {
 }
 
 // redactor is what turns upstream text into loggable text. Redact is the
-// shape-only default; a Client supplies one that also strips its own key by
-// value, and runs that FIRST — the shape pass can eat the middle of a key
-// whose value contains an sk-/tp- run, after which the value pass would find
-// nothing to strip.
+// shape-only default; a Client supplies one that strips its own key by value
+// first (Client.redact).
 type redactor func(string) string
 
 // parseAPIErrorWith decodes an error response body. It never returns nil: a
@@ -345,7 +334,7 @@ func decodeCode(raw json.RawMessage) string {
 	}
 	// An object or array where a scalar belongs: kept as text so a caller
 	// still sees what was sent. fill bounds it with every other field.
-	return strings.Trim(string(raw), `"`)
+	return string(raw)
 }
 
 // renderDetail flattens the FastAPI "detail" field to one line. An object with a
@@ -389,19 +378,16 @@ var keyParamPattern = regexp.MustCompile(`(?i)([?&](?:api[-_]?key|key|token|acce
 // time rather than at print time: a value that is never redacted until it is
 // printed is one Printf away from a leak.
 func Redact(s string) string {
-	if s == "" {
-		return s
-	}
 	s = keyPattern.ReplaceAllString(s, "[REDACTED]")
 	s = keyParamPattern.ReplaceAllString(s, "${1}[REDACTED]")
 	return s
 }
 
-// RedactURL renders a URL as scheme://host/path, dropping the query and any
+// redactURL renders a URL as scheme://host/path, dropping the query and any
 // userinfo. Used wherever an endpoint is named in an error or an observation:
 // the host and path are what identify a deployment, and the query is where a
 // credential hides.
-func RedactURL(raw string) string {
+func redactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		// No host to trust the parts by ("user:pw@host/v1" parses with the
@@ -442,8 +428,7 @@ func urlCause(raw string, err error) error {
 // the cut. Byte-offset truncation would split a multi-byte character and put
 // invalid UTF-8 in the log, which is not hypothetical: these endpoints return
 // non-ASCII error text routinely (see the Chinese 1210 body above). Exported
-// for the same reason Redact is: every consumer logging a raw usage object or
-// an error body needs exactly this and was carrying its own copy.
+// for consumers logging a raw usage object or an error body.
 func Truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
@@ -458,9 +443,7 @@ func Truncate(s string, max int) string {
 // JSONObject returns the first JSON object in s, or false when there is none.
 // It is the salvage step before json.Unmarshal on a reply that was asked for
 // JSON: models fence it in ```json, lead with "Sure, here it is:", or trail a
-// sentence after the closing brace, and every consumer was carrying its own
-// strip-the-fence helper — three of them in one program, each slightly
-// different.
+// sentence after the closing brace.
 //
 // Each '{' is tried as a start, the candidate is cut where its braces balance
 // (string-aware: a brace inside a JSON string does not count, an escaped

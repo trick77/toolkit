@@ -257,7 +257,7 @@ func TestParseUsage_NegativeCountIsNotReported(t *testing.T) {
 		t.Fatalf("output = %+v, want the negative lanes unreported", u.Output)
 	}
 	p := mustLookup(t, Default(), "glm-5.3-flash")
-	cost, warnings := priceCall(p, u, http.Header{}, 200, time.Unix(0, 0).UTC())
+	cost, warnings := priceCall(p, u, http.Header{}, time.Unix(0, 0).UTC())
 	if cost.Provenance != Unpriced || cost.NanoUSD != 0 || len(warnings) != 1 {
 		t.Errorf("cost = %+v warnings = %v, want Unpriced with one warning", cost, warnings)
 	}
@@ -433,17 +433,17 @@ func TestValidate_CapAndBudgetBounds(t *testing.T) {
 	}
 }
 
-// ValidateStream checks what ChatStream would refuse; Validate alone plans a
-// non-streaming call and so never sees the streaming refusal.
-func TestValidateStream_SeesTheStreamingRefusal(t *testing.T) {
+// A model that does not stream is refused before anything is sent, and only on
+// ChatStream.
+func TestChatStream_RefusesAModelThatDoesNotStream(t *testing.T) {
 	reg := registryFrom(t, chatHead+"    streaming: {supported: false}\n")
 	c := testClient(t, reg)
 	req := ChatRequest{Model: "m", Messages: []Message{User("hi")}}
 	if _, err := c.Validate(req); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if _, err := c.ValidateStream(req); err == nil || !strings.Contains(err.Error(), "does not stream") {
-		t.Fatalf("ValidateStream: err = %v, want the streaming refusal", err)
+	if _, _, err := c.ChatStream(context.Background(), req); err == nil || !strings.Contains(err.Error(), "does not stream") {
+		t.Fatalf("ChatStream: err = %v, want the streaming refusal", err)
 	}
 }
 

@@ -160,7 +160,7 @@ type decisionReply struct {
 // is ErrResponseShape and no answers at all.
 func (c *Client) Decide(ctx context.Context, req DecideRequest) (_ *DecideResponse, warnings []Warning, err error) {
 	if c.routes != nil {
-		return c.routedDecide(ctx, req)
+		return routed(ctx, c, req.Model, req, (*Client).Decide)
 	}
 	p, err := c.planDecide(req)
 	if err != nil {
@@ -182,8 +182,7 @@ func (c *Client) Decide(ctx context.Context, req DecideRequest) (_ *DecideRespon
 	at := c.now()
 	raw, hdr, timing, err := c.rawCall(ctx, http.MethodPost, routeDecisions, body)
 	out.Timing = timing
-	// Read before the error check, as on Chat: the call id is what matches a
-	// failure to the gateway's own log.
+	// Read before the error check, as on Chat.
 	out.Gateway, warnings = parseGatewayHeaders(hdr)
 	if err != nil {
 		return nil, warnings, err
@@ -196,7 +195,7 @@ func (c *Client) Decide(ctx context.Context, req DecideRequest) (_ *DecideRespon
 	// Priced before the answers are checked: a reply that answers the wrong
 	// questions was billed like any other, and Stats has to say so.
 	out.Model, out.Usage = reply.model, reply.usage
-	cost, priceWarnings := priceCall(p, reply.usage, hdr, 200, at)
+	cost, priceWarnings := priceCall(p, reply.usage, hdr, at)
 	out.Usage.Cost = cost
 	split, splitWarnings := parseGatewayCost(hdr)
 	out.Gateway.Cost = split
@@ -323,7 +322,6 @@ func (v *validation) checkDecide(req DecideRequest) {
 	}
 }
 
-// renderDecisionsBody builds a POST /decisions body.
 func renderDecisionsBody(p *Profile, req DecideRequest) ([]byte, error) {
 	described := func(key, value, description string) map[string]any {
 		m := map[string]any{key: value}
@@ -378,8 +376,8 @@ type wireDistribution struct {
 	Probability *float64        `json:"probability"`
 }
 
-// decodeDecisionReply reads the reply and returns the answers as they came.
-func decodeDecisionReply(redact redactor, raw json.RawMessage) (decisionReply, json.RawMessage, error) {
+// parseDecisionsReply decodes a POST /decisions reply.
+func parseDecisionsReply(redact redactor, raw json.RawMessage) (decisionReply, error) {
 	var w struct {
 		Model   string          `json:"model"`
 		Answers json.RawMessage `json:"answers"`
@@ -387,27 +385,17 @@ func decodeDecisionReply(redact redactor, raw json.RawMessage) (decisionReply, j
 		Error   json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
-		return decisionReply{}, nil, fmt.Errorf("llmwire: %w: decoding decisions response: %w (body: %s)",
+		return decisionReply{}, fmt.Errorf("llmwire: %w: decoding decisions response: %w (body: %s)",
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
 	if jsonPresent(w.Error) {
-		return decisionReply{}, nil, parseAPIErrorWith(redact, 0, raw)
-	}
-	return decisionReply{model: w.Model, usage: parseUsage(w.Usage)}, w.Answers, nil
-}
-
-// parseDecisionsReply decodes a POST /decisions reply, its answers in question
-// order.
-func parseDecisionsReply(redact redactor, raw json.RawMessage) (decisionReply, error) {
-	reply, answers, err := decodeDecisionReply(redact, raw)
-	if err != nil {
-		return decisionReply{}, err
+		return decisionReply{}, parseAPIErrorWith(redact, 0, raw)
 	}
 	// Entry by entry: one answer of an unexpected shape stays a blank entry,
 	// which checkAnswers names by position, and the usage beside it is kept.
 	var entries []json.RawMessage
-	_ = json.Unmarshal(answers, &entries)
-	reply.answers = make([]wireAnswer, len(entries))
+	_ = json.Unmarshal(w.Answers, &entries)
+	reply := decisionReply{model: w.Model, usage: parseUsage(w.Usage), answers: make([]wireAnswer, len(entries))}
 	for i, e := range entries {
 		if json.Unmarshal(e, &reply.answers[i]) != nil {
 			reply.answers[i] = wireAnswer{}

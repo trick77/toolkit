@@ -6,12 +6,12 @@
 # call, a cache, a staleness window and a fallback table, and this file is the
 # fallback table.
 #
-# Every entry marked `verified: measured` was probed in eval_probe_test.go
-# (eval_messages_test.go for the Messages protocol) against the live endpoint,
-# and FINDINGS.md records what each probe saw. The flag is per profile; each bit's comment says MEASURED or NOT measured, and a
-# NOT measured bit is the vendor's documentation carried until a probe reads it.
-# Six of the measurements contradict a vendor doc. Where they disagree, this
-# file follows the measurement.
+# Every entry marked `verified: measured` was probed by a TestProbe_*
+# (eval_*_test.go) against the live endpoint, and FINDINGS.md records what each
+# probe saw. The flag is per profile; each bit's comment says MEASURED or NOT
+# measured, and a NOT measured bit is the vendor's documentation carried until a
+# probe reads it. Where a vendor doc and a measurement disagree, this file
+# follows the measurement.
 #
 # Adding a model: follow ONBOARDING.md. In short: write the entry, run
 # `LLMWIRE_EVAL=1 go test -run Probe`, mark each bit's comment MEASURED or NOT
@@ -73,8 +73,7 @@ latest:
 
 profiles:
   # ---------------------------------------------------------------------------
-  # Z.ai, general (pay-as-you-go) host. NOT the Coding Plan host, which is
-  # restricted to that plan's own tools and refuses calls from elsewhere.
+  # Z.ai.
   # ---------------------------------------------------------------------------
   - id: glm-5.3-flash
     display_name: GLM 5.3 Flash
@@ -212,9 +211,9 @@ profiles:
     # cache_write equals input. The vendor lists cached-input storage as
     # "Limited-time Free": a promotion, not a property, and no write premium.
     # A written token therefore bills as input. The lane is priced INSTEAD of
-    # input (usage.go head comment), so 0 would make a write free. It was 0
-    # while writes were assumed beside the prompt. NOT measured: no usage object
-    # of this vendor has carried cache_write_tokens, so the lane is moot today.
+    # input (usage.go head comment), so 0 would make a write free. NOT measured:
+    # no usage object of this vendor has carried cache_write_tokens, so the lane
+    # is moot today.
     #
     # cache_read MEASURED 2026-09-13: cached_tokens sits INSIDE prompt_tokens
     # (9208 prompt / 0 cached, then 9208 / 9152 on the identical prompt), on
@@ -239,20 +238,10 @@ profiles:
       answer with finish_reason "length" and no error.
 
   # ---------------------------------------------------------------------------
-  # Xiaomi MiMo V2.6, measured 2026-09-22. Reached here over a Token Plan host,
-  # which bills subscription credits rather than dollars. `provider: mimo` means
-  # THAT host; the pay-as-you-go API is a different host with a different key
-  # and would be its own provider.
+  # Xiaomi MiMo V2.6, measured 2026-09-22.
   #
-  # RETIRED 2026-10-31: mimo-v2.5-pro and mimo-v2.5, deprecated by the vendor
-  # 2026-10-21 and no longer served. Comparisons with them below are
-  # measurement history; FINDINGS.md has the V2.5 probes.
-  #
-  # Nothing here was inherited from the V2.5 entries. Identical published
-  # prices and an identically documented thinking toggle made a copy tempting,
-  # and a copy would have shipped two wrong bits: V2.5-pro REJECTED image input
-  # and V2.6-pro accepts it, and V2.5 reported a reasoning lane of 0 while V2.6
-  # populates it. Every bit below is marked MEASURED or NOT measured.
+  # RETIRED 2026-10-31: mimo-v2.5-pro and mimo-v2.5, no longer served;
+  # FINDINGS.md has the V2.5 probes.
   # ---------------------------------------------------------------------------
   - id: mimo-v2.6-pro
     display_name: MiMo V2.6 Pro
@@ -262,16 +251,14 @@ profiles:
     verified: measured
 
     # MEASURED: this endpoint honours BOTH max_tokens and max_completion_tokens
-    # — each returned exactly 16 tokens with finish_reason "length", the same
-    # result as V2.5-pro. The explicit one is sent because it is the name the
-    # vendor's own model card uses in its sample code.
+    # — each returned exactly 16 tokens with finish_reason "length". The explicit
+    # one is sent because it is the name the vendor's own model card uses in its
+    # sample code.
     max_tokens_param: max_completion_tokens
 
     reasoning:
       supported: true
-      # MEASURED 2026-09-22, and this is the first direct measurement of MiMo's
-      # thinking toggle in either direction: both retired V2.5 entries carried
-      # these two bools on vendor documentation alone.
+      # MEASURED 2026-09-22.
       #
       # The card documents the disable shape as extra_body {"thinking":
       # {"type": "disabled"}}; extra_body is the OpenAI SDK's passthrough, so
@@ -331,7 +318,7 @@ profiles:
       # NOT measured: reasoning arrived on every probe, but stream.go reads both
       # `reasoning_content` and `reasoning` and content wins, so which key the
       # delta carried cannot be read back out of a StreamResult. The family's
-      # spelling, recorded; plan only reads whether the field is set.
+      # spelling, recorded; an empty value makes ShowReasoning warn (validate.go).
       stream_field: reasoning_content
 
     # NOT measured on this generation. supported stays true because these are
@@ -368,11 +355,9 @@ profiles:
       # They are present rather than absent for two different reasons, neither
       # of which is evidence. tool_choice_values cannot be empty while tools
       # are supported (profile.go validate), so the doc's value is the only
-      # loadable option short of dropping tool support. supports_parallel has
-      # no reader in the library at all today — grep finds only its field
-      # declaration — so the `true` here gates nothing and refuses nothing; it
-      # records the vendor's claim. If a caller ever routes on it, measure it
-      # first.
+      # loadable option short of dropping tool support. supports_parallel gates
+      # no request; it records the vendor's claim, so measure it before routing
+      # on it.
       tool_choice_values: [auto]
       supports_forced_choice: false
       supports_parallel: true
@@ -410,10 +395,7 @@ profiles:
       context: 1048576
       max_output: 131072
 
-    # MEASURED 2026-09-22, and this REVERSES the V2.5 split. An image_url part
-    # is ACCEPTED here, where the same part against mimo-v2.5-pro returned HTTP
-    # 404 "No endpoints found that support image input" — re-confirmed as a
-    # control in the same run. The vendor's own model card is self-contradictory
+    # MEASURED 2026-09-22: an image_url part is ACCEPTED. The vendor's own model card is self-contradictory
     # on this point: the prose sells "Omni-Modal Understanding" and "joint input
     # and understanding of images, video, audio, and text", while the
     # specification table on the same page lists "Input Modality: Text", and
@@ -431,9 +413,8 @@ profiles:
     # nothing to check.
     #
     # No cross-check exists for this generation: models.dev carries no
-    # mimo-v2.6 entry at all as of verified_on. Both retired V2.5 prices had a
-    # third-party figure to disagree with; this one stands on the vendor page
-    # alone. The rates happen to equal mimo-v2.5-pro's exactly.
+    # mimo-v2.6 entry at all as of verified_on. The rate stands on the vendor
+    # page alone.
     #
     # cache_write equals input: the vendor lists cache writes as "Limited-time
     # Free", a promotion as of verified_on that means no premium. The lane is
@@ -453,31 +434,21 @@ profiles:
       verified_on: 2026-09-22
 
     notes: >-
-      Succeeds mimo-v2.5-pro, retired 2026-10-31, and differs from it in two
-      ways a caller moving over can trip over. It ACCEPTS image input where
-      -pro returned 404, so the vision split this library used to
-      route around does not exist at this generation. And it populates the
-      reasoning lane: 197 of 202 completion tokens on one arithmetic prompt
-      came back as reasoning_tokens, where mimo-v2.5 reported 0 and counted
-      thinking inside completion_tokens. Code that read the lane as "this model
-      does not think" will now see the real figure. Measured 2026-09-22:
+      Accepts image input, though the vendor's specification table lists text
+      only. Populates the reasoning lane: 197 of 202 completion tokens on one
+      arithmetic prompt came back as reasoning_tokens. Measured 2026-09-22:
       cached_tokens sits INSIDE prompt_tokens (0 then 10880 against a
       prompt_tokens of 10909 on the identical prompt), so the full-rate lane is
-      the difference and pricing subtracts it. Unlike mimo-v2.5-pro this
-      endpoint starts COLD — 0 cached on a fresh 10.9k prompt, where
-      mimo-v2.5-pro reported 192 of 258 because it injects its own system
-      message. Latency is NOT reliably low. On 2026-09-22 every call took 1-5
+      the difference and pricing subtracts it. The cache starts COLD: 0 cached
+      on a fresh prompt. Latency is NOT reliably low. On 2026-09-22 every call took 1-5
       seconds. On 2026-09-23 typical calls took 1.5-9 seconds, and two of about
       45 failed outright: one with no response headers within 60s, one with a
       stream that stopped mid-answer until the 90s idle guard aborted it, where
       the day before its longest data-frame gap was 1.2s. One evening's
       sample, so vendor load may be part of it; a caller should still budget
-      for the timeout, not the median. reasoning_effort is accepted with an
-      enforced set despite appearing in no vendor document for this model, but
-      it does NOT give a caller three settings: at five samples per level,
-      twice, every range overlaps every other. Reach for the thinking toggle
-      instead, which is honoured cleanly and wins over an effort level sent in
-      the same request.
+      for the timeout, not the median. Effort levels are accepted but do not buy
+      a predictable depth; use the thinking toggle, which wins over an effort
+      level sent in the same request.
 
   - id: mimo-v2.6-flash
     display_name: MiMo V2.6 Flash
@@ -529,7 +500,7 @@ profiles:
       #   high      [104 104 117 117 117]    [118 847 117 104 118]
       # The first run had the three levels within 17 tokens of each other; the
       # second drew deep passes at medium (625) and high (847). Every range
-      # overlaps every other in both. All but three samples sit in ~104-121
+      # overlaps every other in both. All but five samples sit in ~104-121
       # whatever the level, and the deepest pass either day (2328) came with no
       # level at all. What varies is whether a call takes a deep pass, not the
       # level.
@@ -576,8 +547,7 @@ profiles:
       # Same serving layer and same defensive reasoning as -pro.
       recover_inline_markup: true
       # NOT measured, all three; see the -pro entry for why they are present
-      # rather than absent. supports_parallel has no reader in the library, so
-      # it records the vendor's claim and gates nothing.
+      # rather than absent.
       tool_choice_values: [auto]
       supports_forced_choice: false
       supports_parallel: true
@@ -597,16 +567,13 @@ profiles:
       # OBSERVED on MiMo, not probed on this generation; see mimo-v2.6-pro.
       buffers_tool_args: true
 
-    # NOT measured, vendor model card: 1M context / 128K max output. Note the
-    # version delta — mimo-v2.5 shipped max_output 32768, so the ceiling on the
-    # cheaper model moved 4x at this bump and now matches -pro.
+    # NOT measured, vendor model card: 1M context / 128K max output.
     limits:
       context: 1048576
       max_output: 131072
 
-    # MEASURED: accepts an image_url part, like its V2.5 predecessor and unlike
-    # mimo-v2.5-pro. Carries the same card-versus-spec-table contradiction as
-    # -pro; the prose is right here too.
+    # MEASURED: accepts an image_url part. Carries the same
+    # card-versus-spec-table contradiction as -pro; the prose is right here too.
     vision: true
     # NOT measured: vendor documentation.
     finish_reasons_extra: [repetition_truncation]
@@ -614,8 +581,7 @@ profiles:
     # Same page, same table, same caveats as mimo-v2.6-pro above: list USD rate
     # rather than the credit invoice this route bills, no models.dev entry to
     # cross-check against, cache_write equal to input, and the 50% Batch API
-    # discount deliberately not modelled. Rates equal mimo-v2.5's
-    # exactly.
+    # discount deliberately not modelled.
     cost:
       input: 0.14
       cache_read: 0.0028
@@ -625,28 +591,24 @@ profiles:
       verified_on: 2026-09-22
 
     notes: >-
-      Succeeds mimo-v2.5, retired 2026-10-31. The vendor
-      describes a 309B-parameter Mixture-of-Experts model with 15B activated per
-      token, and gives it the same 1M/128K window as -pro where its predecessor
-      had max_output 32768. On 2026-09-22 it was the fastest endpoint measured
+      The vendor describes a 309B-parameter Mixture-of-Experts model with 15B
+      activated per token, and gives it the same 1M/128K window as -pro. On 2026-09-22 it was the fastest endpoint measured
       in this file, 0.9-2.6 seconds per call; on 2026-09-23 short calls took
       1.8-3.5 seconds to headers, a probe of two calls took 29 seconds, and
       output ran at 18-36 tokens per second. No call failed, and the longest
       data-frame gap stayed under 522ms against the 90s idle bound. Like -pro
       it populates the reasoning lane rather than hiding thinking inside
       completion_tokens, starts with a cold cache, and contains cached_tokens
-      inside prompt_tokens. reasoning_effort is accepted but buys nothing
-      measurable: at five samples per level, twice, every range overlaps every
-      other. Use the thinking toggle, which is honoured cleanly and wins over
-      an effort level sent in the same request. A call with no knob can take a
+      inside prompt_tokens. Effort levels are accepted but do not buy a
+      predictable depth; use the thinking toggle, which wins over an effort
+      level sent in the same request. A call with no knob can take a
       deep pass past 5k reasoning tokens on a long input, so MaxAnswerTokens
       adds 8192 there, not the package default; expect a wire cap well above
       the answer asked for.
-      DISABLING THINKING COSTS CORRECTNESS HERE. The same one-step arithmetic
-      prompt (answer 205) came back wrong on seven of seven thinking-off calls
-      across two days, a different number each time (155, 145, 195, 105,
-      185), and correct on every thinking-on call. On this model ReasoningOff()
-      is a quality decision, not only a latency one. mimo-v2.6-pro answered
+      DISABLING THINKING COSTS CORRECTNESS HERE: with it off, one-step
+      arithmetic came back wrong on seven of seven calls across two days, and
+      correct on every thinking-on call. On this model ReasoningOff() is a
+      quality decision, not only a latency one. mimo-v2.6-pro answered
       correctly with thinking off every time.
   # ---------------------------------------------------------------------------
   # OpenAI embeddings.
@@ -865,9 +827,8 @@ profiles:
     # Pricing page, standard tier, same figures on the model page. Re-read
     # 2026-11-20: this model's table has no cache-write column at all (and
     # gpt-5.4 / gpt-5.5 show "-" in theirs), so a written token bills as
-    # input: cache_write equals input. It was 0 while writes were assumed
-    # beside the prompt; measured INSIDE on gpt-6.2-sol (usage.go head
-    # comment), 0 would price them at nothing. Behind a gateway this block is
+    # input: cache_write equals input. Writes were measured INSIDE the prompt on
+    # gpt-6.2-sol (usage.go head comment), so 0 would price them at nothing. Behind a gateway this block is
     # dropped and the proxy's own figure is used (Profile.resolve).
     cost:
       input: 0.75
@@ -1153,11 +1114,10 @@ profiles:
 
     # Pricing page, standard tier, short context (<= 272K input tokens):
     # 2.00 / 0.10 cached / 2.50 cache write / 10.00, unchanged on the page
-    # re-read 2026-11-20. cache_write was 0 here
-    # until a probe read where cache_write_tokens sits: INSIDE input_tokens,
-    # MEASURED on gpt-6.2-sol on api.openai.com 2026-11-20 (usage.go head
-    # comment), NOT on this model. NoCache now excludes the written tokens,
-    # so 0 would price them at nothing; 2.50 is the page's rate. Behind a
+    # re-read 2026-11-20. cache_write_tokens sits INSIDE input_tokens, MEASURED
+    # on gpt-6.2-sol on api.openai.com 2026-11-20 (usage.go head comment), NOT
+    # on this model. NoCache excludes the written tokens, so 0 would price them
+    # at nothing; 2.50 is the page's rate. Behind a
     # gateway this block is dropped.
     cost:
       input: 2.00
@@ -1364,8 +1324,7 @@ profiles:
 
     # MEASURED, ResponsesOutputCap: max_output_tokens 16 ended as status
     # incomplete / max_output_tokens. The cap is on the ANSWER alone: 54 output
-    # tokens came back, 38 of them reasoning, 16 the answer. A consumer's
-    # earlier note that reasoning counts against it no longer holds.
+    # tokens came back, 38 of them reasoning, 16 the answer.
     max_tokens_param: max_output_tokens
 
     reasoning:

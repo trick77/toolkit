@@ -78,7 +78,7 @@ truth, comment standard) and the head comment of `profiles.yaml`.
   gateway in front of such a host; default off.
 - **Key in the query string?** Some deployments carry it there
   (`api_key`, `key`, `token`, `access_token`) and their error bodies echo it.
-  `Redact`/`RedactURL` handle the known names; a new name needs adding
+  `Redact`/`redactURL` handle the known names; a new name needs adding
   (`errors.go` head comment on query keys).
 
 ### 0.3 Gateway route
@@ -141,9 +141,8 @@ own "measured on" line; the file header date is the date of the last full run.
 3. Cost the run before it starts. Defaults: 160 calls, $0.50, 10 min
    (`LLMWIRE_EVAL_MAX_CALLS`, `_MAX_USD`, `_DEADLINE`; raise, never disable).
    The defaults do not hold for all probes at once: one Claude model's alone
-   read $0.76 to $0.88.
-   The three-model run is 30 calls at about $0.008 plus the containment probe
-   at 4 calls and about $0.025; a new chat model adds roughly the same again.
+   read $0.76 to $0.88. FINDINGS.md has the run costs per model. Every provider
+   key present enables that provider's probes.
    `TestProbe_CachedTokensAreInsidePromptTokens` is the expensive one: two
    ~10k-token prompts per model. Compute it from the `evalRates` entry; a model
    priced in dollars per million rather than cents needs `_MAX_USD` raised.
@@ -160,7 +159,10 @@ own "measured on" line; the file header date is the date of the last full run.
    exactly these and no others: `endpoint: chat`, `wire_model_id: <id>`,
    `display_name: <id>` (for old documents; a shipped entry always sets its
    own, `TestDefault_EveryProfileHasADisplayName`),
-   `verified: source-derived`, `tools.format: native` (`registry.go` `applyDefaults`). Run
+   `verified: source-derived`, `tools.format: native`, and on a chat model
+   `wire_api: chat_completions` (`registry.go` `applyDefaults`).
+   `reasoning.stream_field` has no default: a chat model that returns reasoning
+   needs it written, or `ShowReasoning` warns. Run
    `go test -run 'Default_|NewRegistry_' ./...` before the first probe; the
    cross-field rules in §6 fail here, not in production.
 6. Add the model to the tables of every probe you intend to run (§3, column
@@ -231,6 +233,7 @@ log line, never the vendor page.
 | `output.json_object`, `output.json_schema`, `output.strict_schema` | `ResponseFormatSupport` | the `tc` list | accepted and `honoured=true` → `true`. The schema's prompt names neither JSON nor the key, so only the schema can put it there. Strict is sent inside the schema block, so acceptance there is `strict_schema` | both vendors accept `json_schema` though neither documents it. A fenced reply can still arrive with the format set (`errors.go` `JSONObject` comment) |
 | `vision` | `MiMoImageInput` | the model list | rejected → `false`; accepted → `true` | the 404 body is SSE-framed (`data:{"error":…}`); `image_url` is a nested object, never a bare string |
 | `cost.cache_read` lane, usage containment | `CachedTokensAreInsidePromptTokens` | the `tc` list | INSIDE → pricing subtracts, nothing to set. BESIDE → stop: pricing needs a containment flag before this model can be priced | read the vendor's raw usage field name off the `raw=` log; the first non-zero `cached_tokens` is what confirmed Z.ai's spelling |
+| a decisions model (`endpoint: decisions`) | `DecideEveryKind`, `DecideCacheContainment` | the model list in each | pass → the reply shape and the cache lanes are measured; the `decision:` limits stay the doc's | no probe provokes a refusal or tries a limit |
 
 Wire-level observations to take from ANY of the runs above and put in the
 profile's `notes`: latency class (retired mimo-v2.5-pro 25-64s per call vs
@@ -238,9 +241,11 @@ glm and mimo-v2.6 1-5s, the latter with a 60s+ tail), an injected system
 prompt showing up as cache hits on a tiny prompt (192 of 258 on the retired
 mimo-v2.5-pro), vendor `finish_reason` strings seen (`finish_reasons_extra`).
 
-## 4. No probe exists: write one, never guess
+## 4. No probe on Chat Completions: write one, never guess
 
-Each of these is in the schema and in no probe. Writing the probe is part of
+Each of these is in the schema and in no Chat Completions probe. For the other
+protocols start from `ResponsesToolChoice`, `ResponsesSampling` and
+`MessagesRefusals`. Writing the probe is part of
 onboarding when the field matters for the model; leaving the field absent is
 the alternative. Guessing is not.
 
@@ -251,7 +256,6 @@ the alternative. Guessing is not.
 | `temperature.forced_value`, `top_p.forced_value` | a non-default value | 400 with `"param":"temperature"` → `forced_value` set to the one accepted value (gpt-5.x shape) | |
 | `temperature.inert_while_reasoning` | temperature 0 vs 2 with thinking on, same prompt, compare outputs and any vendor statement | identical outputs plus a vendor doc saying "overridden" → `true` | outputs differ by chance; this bit is mostly doc-derived, say so |
 | `temperature.recommended_value`, `top_p.recommended_value` | nothing; read the vendor's recommended operating point | vendor states it → set. Omission does NOT mean "the model's default": Z.ai falls back materially below its tuned point (`validate.go`, sampling) | |
-| `reasoning.enabled_by_default` | a request with NO reasoning knob | reasoning tokens > 0 or a `reasoning_content` delta → `true` | |
 | `reasoning.stream_field` | any streamed reasoning call; read the delta key | `reasoning_content` or `reasoning` (`stream.go` reads both, content wins) | |
 | `reasoning.budget_param` | only for `control: budget_tokens`; the vendor's key name, then a tiny budget and read reasoning tokens | honoured → that name. Required for this control, forbidden elsewhere; there is no default because vendors disagree and a guessed key is ignored silently | |
 | `limits.context`, `limits.max_output` | a cap above the documented `max_output` | every endpoint measured clamps silently (`validate.go`, "clamps silently"); the doc value stands, note the clamp | |
@@ -261,7 +265,6 @@ the alternative. Guessing is not.
 | empty content after an image drop | a text-only model, message whose only part was an image | accepted or 400 (`validate.go` `dropImages`, "whether these endpoints accept an empty content string") | |
 | `embedding.dimensions`, `embedding.default_dimensions` | a call with no `dimensions`, read the vector length; then `dimensions: 256` | length → `default_dimensions`; shorter vector back → `dimensions: true`; 400 → `false` | zero embeddings probes exist today; `text-embedding-3-*` are source-derived |
 | reasoning summary on `/responses` (`ShowReasoning`) | `reasoning.summary: "auto"`, with and without an effort, on a prompt that makes it think; round two replaying the item | a non-empty `summary` and `reasoning_summary_text` deltas | an empty summary on a short think is no refusal; a 400 may be the organization, not the model |
-| a decisions model (`endpoint: decisions`) | `TestProbe_DecideEveryKind`, `TestProbe_DecideCacheContainment` | pass → the reply shape and the cache lanes are measured; the `decision:` limits stay the doc's | no probe provokes a refusal or tries a limit |
 | embeddings over-length, batch order | an input past the per-input ceiling; a batch of 3 | rejected not truncated; `data[].index` order (`embed.go`, "WHAT IS DELIBERATELY NOT CHECKED") | |
 | `cost.cache_write` | the containment probe's FIRST (cold) call: `cache_write_tokens` inside or beside the prompt total | the published write rate; no write premium ("-", no column, "Limited-time Free") → equal to `input`. Never 0 unless writes are provably free: the lane is priced INSTEAD of input | most vendors report no write lane at all |
 | `cost.tiers` | a prompt past the documented tier threshold, compare the LiteLLM/vendor-reported cost | only with a vendor doc naming the threshold; `min_input_tokens` unique and positive, `multiplier_permille` >= 1000 | |
@@ -276,7 +279,7 @@ Probe-writing rules (`eval_probe_test.go` head comment and the harness):
   send shapes `Validate` would refuse.
 - Every call through `stream()` so the meter sees it. No retries: a failed
   probe is data.
-- `Redact` / `RedactURL` on everything logged. The findings note is a
+- `Redact` / `redactURL` on everything logged. The findings note is a
   committed artefact, and vendor error bodies echo query-string keys.
 - A cache probe carries a per-process nonce so a rerun inside the vendor's
   TTL starts cold (`cacheProbeNonce`).

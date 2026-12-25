@@ -382,8 +382,8 @@ func TestMaxAnswerTokens_AddsTheResolvedOverhead(t *testing.T) {
 				t.Errorf("wire cap = %v, want %d", pl.req.MaxTokens, tc.want)
 			}
 			body := renderFor(t, c, ChatRequest{Model: tc.model, Messages: []Message{User("hi")}, Reasoning: tc.r, MaxAnswerTokens: ptr(500)}, false)
-			if body[pl.capParam] != float64(tc.want) {
-				t.Errorf("rendered %s = %v, want %d", pl.capParam, body[pl.capParam], tc.want)
+			if body[pl.profile.MaxTokensParam] != float64(tc.want) {
+				t.Errorf("rendered %s = %v, want %d", pl.profile.MaxTokensParam, body[pl.profile.MaxTokensParam], tc.want)
 			}
 		})
 	}

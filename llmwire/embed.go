@@ -30,7 +30,7 @@ const embedBatchSize = 64
 // Embed returns one vector per input, in the order of the inputs.
 func (c *Client) Embed(ctx context.Context, req EmbedRequest) (_ *EmbedResponse, warnings []Warning, err error) {
 	if c.routes != nil {
-		return c.routedEmbed(ctx, req)
+		return routed(ctx, c, req.Model, req, (*Client).Embed)
 	}
 	p, warnings, dimensions, err := c.planEmbed(req)
 	if err != nil {
@@ -104,8 +104,7 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (_ *EmbedResponse,
 			//
 			// Only a status error is known unbilled. Any other failure may have
 			// been charged for, so the sum so far is no longer a total.
-			var apiErr *APIError
-			if !errors.As(err, &apiErr) {
+			if _, ok := errors.AsType[*APIError](err); !ok {
 				out.Usage = Usage{}
 			}
 			return nil, warnings, err
@@ -121,7 +120,7 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (_ *EmbedResponse,
 
 		// Priced per batch, with the model that ran it: a total is a sum of
 		// per-call prices, never re-derived from summed tokens.
-		cost, priceWarnings := priceCall(p, batchResp.usage, hdr, 200, at)
+		cost, priceWarnings := priceCall(p, batchResp.usage, hdr, at)
 		warnOnce(priceWarnings)
 		out.Usage.Cost.NanoUSD += cost.NanoUSD
 		out.Usage.Cost.Provenance = mergeProvenance(out.Usage.Cost.Provenance, cost.Provenance, start == 0)
@@ -138,10 +137,8 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (_ *EmbedResponse,
 			warnOnce(adjustmentWarning(split))
 		}
 		if out.Usage.Cost.Provenance == Unpriced {
-			// A partial sum is not a smaller price, it is an unknown one — and
-			// Cost's own contract is that Unpriced carries 0, because a caller
-			// comparing a total against a budget must not be handed three
-			// batches' worth of a four-batch call.
+			// Unpriced carries 0 by Cost's contract: a caller checking a budget
+			// must not be handed three batches' worth of a four-batch call.
 			out.Usage.Cost.NanoUSD = 0
 		}
 

@@ -8,10 +8,8 @@ import (
 
 // The request vocabulary.
 //
-// These types are what every consumer binds to, so their shape was settled by
-// measurement rather than guessed: Phase 0 probed whether reasoning has to be
-// replayed through tool history before deciding whether Message carries it.
-// See FINDINGS.md.
+// These types are what every consumer binds to; their shape follows
+// measurements, see FINDINGS.md.
 
 // Role is a message author.
 type Role string
@@ -54,9 +52,9 @@ type Message struct {
 	// not because one currently does.
 	ReasoningContent string
 
-	// ResponseItems is an assistant turn exactly as a Responses-protocol model
-	// returned it: its encrypted reasoning, its function calls and its text, in
-	// output order. OPAQUE: set by ChatResponse.Assistant and
+	// ResponseItems is an assistant turn exactly as a Responses or Messages
+	// model returned it: its encrypted reasoning or signed thinking, its calls
+	// and its text, in output order. OPAQUE: set by ChatResponse.Assistant and
 	// StreamResult.Assistant, replayed verbatim, never built by hand.
 	//
 	// It is what carries the model's reasoning across a tool round. MEASURED on
@@ -65,9 +63,9 @@ type Message struct {
 	// 97 → 177. Rebuilding the turn from Text and ToolCalls alone drops it, and
 	// the model reasons from scratch every round.
 	//
-	// Sent only to a wire_api: responses model, where it replaces Text and
-	// ToolCalls on the wire. Any other model drops it with a warning and sends
-	// Text and ToolCalls as usual.
+	// Sent only to a model of the protocol it came from, where it replaces Text
+	// and ToolCalls on the wire. Any other model drops it with a warning and
+	// sends Text and ToolCalls as usual.
 	ResponseItems []json.RawMessage
 }
 
@@ -350,11 +348,12 @@ type ChatRequest struct {
 	// with generated ones at the caller's risk: they win, deliberately, since
 	// the point is to reach something the package does not know about.
 	//
-	// Four keys are refused by plan rather than merged, because each would
-	// make the body lie about itself: "stream" and "stream_options" (the
-	// method called and the profile decide them), "model" (the route decides
-	// what goes on the wire) and the output-cap spelling this model does NOT
-	// take (the one an endpoint accepts and silently ignores).
+	// plan refuses the keys that would make the body lie about itself:
+	// "stream" and "stream_options" (the method called and the profile decide
+	// them), "model" (the route decides what goes on the wire) and every
+	// output-cap spelling this model does NOT take (an endpoint accepts it and
+	// silently ignores it). Responses and Messages models refuse further keys
+	// that carry the conversation, the reasoning state or an unpriceable rate.
 	ExtraBody map[string]any
 
 	// ToolCallIdleTimeout replaces the client's IdleTimeout for the rest of a
@@ -463,12 +462,12 @@ type ChatResponse struct {
 	// effort "none" and a zero budget are the off switch and read "off".
 	ReasoningSent string
 	// ResponseItems is the turn for replay; see Message.ResponseItems. Empty
-	// unless the model speaks the Responses protocol.
+	// unless the model speaks the Responses or Messages protocol.
 	ResponseItems []json.RawMessage
 }
 
 // Assistant is this turn as the history entry for the next request: text,
-// tool calls and, on a Responses-protocol model, the reasoning state. A tool
+// tool calls and, on a Responses or Messages model, the reasoning state. A tool
 // loop appends this, never a Message rebuilt from Content and ToolCalls,
 // which would lose the reasoning.
 func (r *ChatResponse) Assistant() Message {

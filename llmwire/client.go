@@ -9,9 +9,10 @@
 // Embeddings are POST {base}/embeddings, typed decisions POST
 // {base}/decisions.
 //
-// This file is the transport. It knows nothing about model profiles: it takes a
-// request body already built, sends it, and returns what came back. Profile
-// lookup, validation and pricing sit above it.
+// This file is the transport. Its request path knows nothing about model
+// profiles: it takes a request body already built, sends it, and returns what
+// came back; validation and pricing sit above it. FromEnv, here too, resolves
+// the host and key from the profile.
 package llmwire
 
 import (
@@ -363,7 +364,7 @@ type envResolved struct {
 	// missing is every unset variable this model needs, host first, so
 	// FromEnv reports the one it always reported and FromEnvModels all of
 	// them.
-	missing []error
+	missing []*MissingEnvError
 }
 
 // envEndpoint resolves one model's host, key and identity from the
@@ -475,7 +476,7 @@ func (c *Client) logSettings(model string, p *Profile, keyVar string) {
 		"wire_model", p.WireModelID,
 		"gateway", p.Gateway,
 		"provider", p.Provider,
-		"base_url", RedactURL(c.baseURL),
+		"base_url", redactURL(c.baseURL),
 		"api_key", key,
 		"emulate_opencode", c.session != nil,
 		"user_agent", c.userAgent,
@@ -584,9 +585,9 @@ func (x *streamExchange) release() {
 	x.cancelCall()
 }
 
-// openStream is the one streaming exchange: it POSTs body to route
-// (/chat/completions or /responses) for an SSE answer and returns once a 2xx has its headers, with the idle guard
-// armed; x carries the start and header time from there. The Timing and Header
+// openStream is the one streaming exchange: it POSTs body to route (one of
+// the three chat routes) for an SSE answer and returns once a 2xx has its
+// headers, with the idle guard armed; x carries the start and header time from there. The Timing and Header
 // returned describe a FAILURE only: everything is released, the error is
 // classified, the Timing says how long the headers took, and a non-2xx brings
 // its headers, whose proxy call id matches the failure to the gateway's log.
@@ -628,15 +629,15 @@ func (c *Client) openStream(ctx context.Context, route string, body []byte) (*st
 	}
 	// Headers are in, so the bound that matters from here is silence, not
 	// arrival.
-	x.guard.arm(c.idle, stallIdle)
+	x.guard.arm(c.idle)
 	x.resp = resp
 	return x, Timing{}, nil, nil
 }
 
 // RawPost sends an already-built body to an arbitrary route and returns the
-// raw JSON response and the response headers. Used for non-streaming
-// completions, for embeddings, and by the probe suite when the interesting
-// part of a response is its headers.
+// raw JSON response and the response headers. For callers with their own body,
+// and for the probe suite when the interesting part of a response is its
+// headers.
 //
 // The headers are returned because a gateway reports per-call spend and the
 // real deployment name there and nowhere else. A non-2xx is the typed error a
@@ -701,10 +702,10 @@ func (c *Client) rawCall(ctx context.Context, method, route string, body []byte)
 	// Headers are in. The idle bound is armed ONCE here and never re-armed:
 	// nothing on this path parses frames, so it is a single cap on the whole
 	// body read rather than a silence bound, and a body slower than c.idle in
-	// total is reported as a stream stall. Both direct endpoints answer a
+	// total is reported as a stream stall. Z.ai and MiMo answer a
 	// non-streaming call in one write, so the two readings coincide. Before
 	// the status check: an error body can stall too.
-	guard.arm(c.idle, stallIdle)
+	guard.arm(c.idle)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		err := c.httpError(resp)
@@ -731,7 +732,7 @@ func (c *Client) newRequest(ctx context.Context, method, route string, body []by
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+route, rd)
 	if err != nil {
-		return nil, fmt.Errorf("llmwire: building request for %s: %w", RedactURL(c.baseURL+route), urlCause(c.baseURL, err))
+		return nil, fmt.Errorf("llmwire: building request for %s: %w", redactURL(c.baseURL+route), urlCause(c.baseURL, err))
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -833,16 +834,15 @@ func (c *Client) explain(parent, call context.Context, guard *stallGuard, err er
 // FULL request URL, query string included, and some deployments carry their
 // key there. Wrapping that error with a redacted prefix does not help: the
 // inner text still prints. So the url.Error is taken apart — its operation,
-// the URL through RedactURL, and its cause wrapped with %w so errors.Is on
+// the URL through redactURL, and its cause wrapped with %w so errors.Is on
 // context.DeadlineExceeded or a *net.OpError still holds. What a caller loses
 // is errors.As(*url.Error), which nobody should be reading the URL out of
 // anyway, and with it the net.Error view of a bare context.Canceled cause.
 func (c *Client) dialError(route string, err error) error {
-	var uerr *url.Error
-	if errors.As(err, &uerr) {
-		return fmt.Errorf("llmwire: %s %s: %w", uerr.Op, RedactURL(c.baseURL+route), uerr.Err)
+	if uerr, ok := errors.AsType[*url.Error](err); ok {
+		return fmt.Errorf("llmwire: %s %s: %w", uerr.Op, redactURL(c.baseURL+route), uerr.Err)
 	}
-	return fmt.Errorf("llmwire: %s: %w", RedactURL(c.baseURL+route), err)
+	return fmt.Errorf("llmwire: %s: %w", redactURL(c.baseURL+route), err)
 }
 
 // redactKey strips the configured key BY VALUE. Redact knows credentials by
