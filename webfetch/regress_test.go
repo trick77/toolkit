@@ -38,6 +38,14 @@ func TestDecodeBody_MetaISO2022JP(t *testing.T) {
 	}
 }
 
+// A byte above 0x7F proves the meta charset wrong: the body is the UTF-8 it reads as.
+func TestDecodeBody_MetaISO2022JPOnUTF8(t *testing.T) {
+	const page = `<html><head><meta charset="iso-2022-jp"></head><body>Zürich 東京</body></html>`
+	if got, err := decodeBody([]byte(page), "text/html"); err != nil || got != page {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
 func TestYAMLQuote_ControlCharacters(t *testing.T) {
 	if got, want := yamlQuote("Jane\x01Doe \"J\"\n\\x"), `"Jane Doe \"J\" \\x"`; got != want {
 		t.Errorf("yamlQuote = %s, want %s", got, want)
