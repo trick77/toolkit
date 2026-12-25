@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/trick77/toolkit/internal/retryafter"
 )
 
 // Error handling for OpenAI-compatible endpoints, which agree on the shape of a
@@ -368,38 +369,7 @@ func renderDetail(raw json.RawMessage) string {
 // client's clock, so an HTTP-date form measures against the same time source
 // every other figure in the package uses.
 func newRateLimitError(e *APIError, h http.Header, now time.Time) *RateLimitError {
-	return &RateLimitError{APIError: e, RetryAfter: retryAfter(h, now)}
-}
-
-// retryAfter parses the Retry-After header, which RFC 9110 allows in two forms:
-// a delay in seconds, or an HTTP-date. Both appear in the wild, so both are
-// handled; anything else yields 0, meaning "no usable hint".
-//
-// A date in the past yields 0 rather than a negative duration, so a caller can
-// treat the value as a sleep length without guarding the sign.
-func retryAfter(h http.Header, now time.Time) time.Duration {
-	v := strings.TrimSpace(h.Get("Retry-After"))
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
-		if secs <= 0 {
-			return 0
-		}
-		// Clamped: a delay past what a Duration holds would wrap negative on
-		// the multiply, and a negative value here is documented never to
-		// happen. Nobody sleeps 292 years either way.
-		if secs > math.MaxInt64/int64(time.Second) {
-			return time.Duration(math.MaxInt64)
-		}
-		return time.Duration(secs) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := t.Sub(now); d > 0 {
-			return d
-		}
-	}
-	return 0
+	return &RateLimitError{APIError: e, RetryAfter: retryafter.Parse(h.Get("Retry-After"), now)}
 }
 
 // --- redaction ---------------------------------------------------------------

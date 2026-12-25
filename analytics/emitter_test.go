@@ -742,22 +742,6 @@ func TestPause(t *testing.T) {
 	}
 }
 
-func TestParseRetryAfter(t *testing.T) {
-	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		v    string
-		want time.Duration
-	}{
-		{"", 0}, {"junk", 0}, {"-5", 0}, {"0", 0}, {"30", 30 * time.Second},
-		{now.Add(90 * time.Second).Format(http.TimeFormat), 90 * time.Second},
-		{now.Add(-time.Minute).Format(http.TimeFormat), 0},
-	} {
-		if got := parseRetryAfter(tc.v, now); got != tc.want {
-			t.Errorf("parseRetryAfter(%q) = %v, want %v", tc.v, got, tc.want)
-		}
-	}
-}
-
 // Shutdown sends what is queued, even with the timer far off, and stops the sender: no goroutine outlives it.
 func TestEmitterShutdownFlushesAndLeavesNoGoroutine(t *testing.T) {
 	before := runtime.NumGoroutine()

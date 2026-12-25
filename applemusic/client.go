@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/trick77/toolkit/internal/retryafter"
 )
 
 // DefaultBaseURL is the API host the web player talks to.
@@ -474,7 +476,7 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 			refetched = true
 			continue
 		case status == http.StatusTooManyRequests:
-			ra := retryAfter(header.Get("Retry-After"), time.Now())
+			ra := retryafter.Parse(header.Get("Retry-After"), time.Now())
 			// A Retry-After past RateLimitWait means the window outlasts the
 			// wait: a retry would only land in it again.
 			if waited || c.RateLimitWait <= 0 || ra > c.RateLimitWait {
@@ -570,20 +572,6 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// retryAfter reads a Retry-After of seconds or an HTTP date (the time left
-// until it, from now); 0 when there is none, it is unreadable or the date has
-// passed.
-func retryAfter(h string, now time.Time) time.Duration {
-	h = strings.TrimSpace(h)
-	if s, err := strconv.Atoi(h); err == nil {
-		return time.Duration(max(s, 0)) * time.Second
-	}
-	if t, err := http.ParseTime(h); err == nil {
-		return max(t.Sub(now), 0)
-	}
-	return 0
 }
 
 // redact drops the query: a search term is the user's words and stays out of

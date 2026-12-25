@@ -9,11 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/trick77/toolkit/internal/retryafter"
 	"github.com/trick77/toolkit/internal/stdtransport"
 )
 
@@ -464,24 +464,7 @@ func (e *Emitter) post(body []byte) (int, time.Duration, error) {
 	// Drain a little so the connection can be reused; Trakk's answers are empty.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	_ = resp.Body.Close()
-	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After"), e.tun.now()), nil
-}
-
-// parseRetryAfter reads delta-seconds or an HTTP date; 0 when absent or unreadable.
-func parseRetryAfter(v string, now time.Time) time.Duration {
-	if v == "" {
-		return 0
-	}
-	if s, err := strconv.Atoi(v); err == nil {
-		if s <= 0 {
-			return 0
-		}
-		return time.Duration(min(s, 24*3600)) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		return t.Sub(now)
-	}
-	return 0
+	return resp.StatusCode, retryafter.Parse(resp.Header.Get("Retry-After"), e.tun.now()), nil
 }
 
 // logStats writes the counters when they moved since the last line (always on the final one).

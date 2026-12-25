@@ -2,7 +2,6 @@ package llmwire
 
 import (
 	"errors"
-	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -148,37 +147,6 @@ func TestAPIError_IsMatchesItsClass(t *testing.T) {
 	}
 	if errors.Is(err, ErrAuth) {
 		t.Error("429 should not match ErrAuth")
-	}
-}
-
-// RFC 9110 allows Retry-After as a delay in seconds or an HTTP-date, and both
-// appear in the wild.
-func TestRetryAfter(t *testing.T) {
-	now := time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name, value string
-		want        time.Duration
-	}{
-		{"seconds", "30", 30 * time.Second},
-		{"http date in the future", now.Add(45 * time.Second).Format(http.TimeFormat), 45 * time.Second},
-		{"http date in the past", now.Add(-time.Hour).Format(http.TimeFormat), 0},
-		{"zero seconds", "0", 0},
-		{"negative seconds", "-5", 0},
-		// Past what a Duration holds: clamped, never wrapped negative.
-		{"absurd seconds", "99999999999999", time.Duration(math.MaxInt64)},
-		{"overflowing int", "99999999999999999999", 0},
-		{"garbage", "soon", 0},
-		{"absent", "", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := http.Header{}
-			if tc.value != "" {
-				h.Set("Retry-After", tc.value)
-			}
-			if got := retryAfter(h, now); got != tc.want {
-				t.Errorf("retryAfter(%q) = %v, want %v", tc.value, got, tc.want)
-			}
-		})
 	}
 }
 
