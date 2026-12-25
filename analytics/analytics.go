@@ -38,11 +38,11 @@ func Origin(raw string) (string, error) {
 	switch {
 	case u.Scheme != "https" && u.Scheme != "http":
 		return "", errors.New("want an http(s) URL")
-	case u.Host == "" || u.Hostname() == "":
+	case u.Hostname() == "":
 		return "", errors.New("no host")
 	case u.User != nil:
 		return "", errors.New("userinfo not allowed")
-	case u.Path != "" && u.Path != "/", u.RawQuery != "", u.Fragment != "", u.Opaque != "":
+	case u.Path != "" && u.Path != "/", u.RawQuery != "", u.Fragment != "":
 		return "", errors.New("want the origin only (no path, query or fragment)")
 	}
 	host, ok := originHost(u.Hostname(), strings.HasPrefix(u.Host, "["))

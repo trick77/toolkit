@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -54,6 +55,26 @@ func answer(status int, h http.Header) *http.Response {
 		h = http.Header{}
 	}
 	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(""))}
+}
+
+// answers is a respond that gives the first request one status and the rest another.
+func answers(first, then int) func(int, *http.Request) (*http.Response, error) {
+	return func(n int, _ *http.Request) (*http.Response, error) {
+		if n == 0 {
+			return answer(first, nil), nil
+		}
+		return answer(then, nil), nil
+	}
+}
+
+// outage is a collector that answers with down until over is set, and 204 from then on.
+func outage(over *atomic.Bool, down func(int, *http.Request) (*http.Response, error)) *fakeCollector {
+	return &fakeCollector{respond: func(n int, r *http.Request) (*http.Response, error) {
+		if over.Load() {
+			return answer(http.StatusNoContent, nil), nil
+		}
+		return down(n, r)
+	}}
 }
 
 // clock is a settable time for the back-off.
@@ -163,11 +184,7 @@ func TestEmitterSendsTheContract(t *testing.T) {
 		t.Errorf("body %s: want no site, the key says it", r.body)
 	}
 	got := b.Events[0]
-	keys := make([]string, 0, len(got))
-	for k := range got {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(got))
 	want := slices.Sorted(slices.Values(contractFields))
 	if !slices.Equal(keys, want) {
 		t.Errorf("event fields %v, want exactly %v", keys, want)
@@ -391,16 +408,8 @@ func TestEmitterRetriesOnFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: time.Unix(1_800_000_000, 0)}
-			var mu sync.Mutex
-			fail := true
-			f := &fakeCollector{respond: func(n int, r *http.Request) (*http.Response, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				if fail {
-					return tc.respond(n, r)
-				}
-				return answer(http.StatusNoContent, nil), nil
-			}}
+			var over atomic.Bool
+			f := outage(&over, tc.respond)
 			tun := testTuning()
 			tun.maxBatch, tun.now, tun.backoffMin = 1, c.now, time.Minute
 			sends, adds := countSends(&tun), countAdds(&tun)
@@ -414,9 +423,7 @@ func TestEmitterRetriesOnFailure(t *testing.T) {
 			c.add(time.Minute) // the pause doubled: still on
 			e.Enqueue(Event{IP: testIP, Path: "/3"})
 			waitFor(t, "/3 in the backlog", func() bool { return adds.Load() == 3 })
-			mu.Lock()
-			fail = false
-			mu.Unlock()
+			over.Store(true)
 			c.add(time.Minute)
 			e.Enqueue(Event{IP: testIP, Path: "/4"})
 			waitFor(t, "the recovery", func() bool { return e.Stats().Sent == 4 })
@@ -437,16 +444,8 @@ func TestEmitterRetriesOnFailure(t *testing.T) {
 // would be dated at receipt. One old when it arrived (a stream that ran for hours) goes out all the same.
 func TestEmitterGivesUpByAge(t *testing.T) {
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	var mu sync.Mutex
-	fail := true
-	f := &fakeCollector{respond: func(int, *http.Request) (*http.Response, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if fail {
-			return answer(http.StatusServiceUnavailable, nil), nil
-		}
-		return answer(http.StatusNoContent, nil), nil
-	}}
+	var over atomic.Bool
+	f := outage(&over, answers(http.StatusServiceUnavailable, http.StatusServiceUnavailable))
 	tun := testTuning()
 	tun.maxBatch, tun.now, tun.backoffMin, tun.backoffMax = 1, c.now, 20*time.Minute, 20*time.Minute
 	sends, adds := countSends(&tun), countAdds(&tun)
@@ -461,9 +460,7 @@ func TestEmitterGivesUpByAge(t *testing.T) {
 	e.Enqueue(at(3*time.Hour, "/stream"))
 	e.Enqueue(at(0, "/fresh"))
 	waitFor(t, "the events", func() bool { return adds.Load() == 4 })
-	mu.Lock()
-	fail = false
-	mu.Unlock()
+	over.Store(true)
 	c.add(45 * time.Minute) // /tried is 55 minutes old now, /long 75
 	e.Enqueue(at(0, "/new"))
 	waitFor(t, "the recovery", func() bool { return e.Stats().Sent == 3 })
@@ -513,61 +510,33 @@ func TestFlushEndsUnderSteadyTraffic(t *testing.T) {
 	}
 }
 
-// A 400 after an outage is an answer: the pause is over, and events are batched again rather than sent one by one.
+// A refused batch (400, 413) after an outage is an answer: that batch is dropped, the pause is over, and the batch
+// behind it goes out in the same flush.
 func TestRefusalEndsThePause(t *testing.T) {
-	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	tun := testTuning()
-	tun.now = c.now
-	f := &fakeCollector{respond: func(n int, _ *http.Request) (*http.Response, error) {
-		if n == 0 {
-			return answer(http.StatusNotFound, nil), nil
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+		c := &clock{t: time.Unix(1_800_000_000, 0)}
+		tun := testTuning()
+		tun.maxBatch, tun.now = 1, c.now
+		f := &fakeCollector{respond: answers(http.StatusNotFound, status)}
+		e := newEmitter(testCfg, slog.New(slog.DiscardHandler), tun, f)
+		e.add(Event{IP: testIP, Path: "/1"})
+		e.add(Event{IP: testIP, Path: "/2"})
+		e.flush(true)
+		if e.backoff == 0 || !e.pausing() {
+			t.Fatal("no pause after the 404")
 		}
-		return answer(http.StatusBadRequest, nil), nil
-	}}
-	e := newEmitter(testCfg, slog.New(slog.DiscardHandler), tun, f)
-	e.add(Event{IP: testIP, Path: "/1"})
-	e.flush(true)
-	if e.backoff == 0 || !e.pausing() {
-		t.Fatal("no pause after the 404")
-	}
-	c.add(time.Minute)
-	e.flush(true)
-	if e.backoff != 0 || e.pausing() || len(e.backlog) != 0 || e.Stats().Failed != 1 {
-		t.Errorf("backoff %v, pausing %v, %d waiting, stats %+v after the 400", e.backoff, e.pausing(), len(e.backlog), e.Stats())
-	}
-}
-
-// A batch a firewall refuses for what is in it (403) goes, and what waits behind it gets through.
-func TestRefusedBatchDoesNotBlockTheFeed(t *testing.T) {
-	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	tun := testTuning()
-	tun.maxBatch, tun.now = 1, c.now
-	f := &fakeCollector{respond: func(n int, _ *http.Request) (*http.Response, error) {
-		if n == 0 {
-			return answer(http.StatusForbidden, nil), nil
+		c.add(time.Minute)
+		e.flush(true)
+		if e.backoff != 0 || e.pausing() || len(e.backlog) != 0 || e.Stats().Failed != 2 {
+			t.Errorf("backoff %v, pausing %v, %d waiting, stats %+v after the %d", e.backoff, e.pausing(), len(e.backlog), e.Stats(), status)
 		}
-		return answer(http.StatusNoContent, nil), nil
-	}}
-	e := newEmitter(testCfg, slog.New(slog.DiscardHandler), tun, f)
-	e.add(Event{IP: testIP, Path: "/../../etc/passwd"})
-	e.add(Event{IP: testIP, Path: "/fine"})
-	e.flush(true)
-	c.add(time.Minute)
-	e.flush(true)
-	if s := e.Stats(); s.Sent != 1 || s.Failed != 1 || s.Dropped != 0 {
-		t.Errorf("stats %+v, want 1 sent, 1 failed", s)
 	}
 }
 
 // The backlog is bounded in bytes: the oldest go.
 func TestEmitterBoundsTheBacklog(t *testing.T) {
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	f := &fakeCollector{respond: func(n int, _ *http.Request) (*http.Response, error) {
-		if n == 0 {
-			return answer(http.StatusServiceUnavailable, nil), nil
-		}
-		return answer(http.StatusNoContent, nil), nil
-	}}
+	f := &fakeCollector{respond: answers(http.StatusServiceUnavailable, http.StatusNoContent)}
 	tun := testTuning()
 	tun.maxBatch, tun.now = 1, c.now
 	one, err := json.Marshal(Event{IP: testIP, Path: "/1"})
@@ -597,19 +566,18 @@ func TestEmitterBoundsTheBacklog(t *testing.T) {
 }
 
 // A 401 means Trakk refuses the feed: the batch is dropped, never sent again, and the feed pauses, doubling. What
-// arrives meanwhile waits: a success ends the pause and takes it along.
+// arrives meanwhile waits: a success ends the pause and takes it along. So does a 403: held, a batch a firewall refuses
+// for what is in it would block the feed.
 func TestEmitterDropsRefusedFeed(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) { testDropsRefusedFeed(t, status) })
+	}
+}
+
+func testDropsRefusedFeed(t *testing.T, status int) {
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	var mu sync.Mutex
-	fail := true
-	f := &fakeCollector{respond: func(int, *http.Request) (*http.Response, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if fail {
-			return answer(http.StatusUnauthorized, nil), nil
-		}
-		return answer(http.StatusNoContent, nil), nil
-	}}
+	var over atomic.Bool
+	f := outage(&over, answers(status, status))
 	tun := testTuning()
 	tun.maxBatch, tun.now, tun.backoffMin = 1, c.now, time.Minute
 	adds := countAdds(&tun)
@@ -625,9 +593,7 @@ func TestEmitterDropsRefusedFeed(t *testing.T) {
 	c.add(time.Minute) // the pause doubled: still on
 	e.Enqueue(Event{IP: testIP, Path: "/4"})
 	waitFor(t, "/4 in the backlog", func() bool { return adds.Load() == 4 })
-	mu.Lock()
-	fail = false
-	mu.Unlock()
+	over.Store(true)
 	c.add(time.Minute)
 	e.Enqueue(Event{IP: testIP, Path: "/5"})
 	waitFor(t, "the recovery", func() bool { return e.Stats().Sent == 3 })
@@ -677,43 +643,20 @@ func TestEmitterShutdownSendsTheBacklog(t *testing.T) {
 // The run's first 401 warns even when Trakk was away before it: it needs a hand.
 func TestEmitterWarnsOfARefusalAfterAnOutage(t *testing.T) {
 	var buf safeBuffer
-	f := &fakeCollector{respond: func(n int, _ *http.Request) (*http.Response, error) {
-		if n == 0 {
-			return answer(http.StatusBadGateway, nil), nil
-		}
-		return answer(http.StatusUnauthorized, nil), nil
-	}}
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	f := &fakeCollector{respond: answers(http.StatusBadGateway, http.StatusUnauthorized)}
 	tun := testTuning()
-	tun.maxBatch, tun.backoffMin, tun.backoffMax = 1, time.Nanosecond, time.Nanosecond
+	tun.maxBatch, tun.now = 1, c.now
 	sends := countSends(&tun)
 	e := start(testCfg, slog.New(slog.NewTextHandler(&buf, nil)), tun, f)
 	e.Enqueue(Event{IP: testIP, Path: "/1"})
 	waitFor(t, "the outage", func() bool { return sends.Load() >= 1 })
-	time.Sleep(time.Millisecond)
+	c.add(time.Minute)
 	e.Enqueue(Event{IP: testIP, Path: "/2"})
-	waitFor(t, "the refusals", func() bool { return sends.Load() >= 2 })
+	waitFor(t, "the refusal", func() bool { return sends.Load() >= 2 })
 	shutdown(t, e)
 	if out := buf.String(); strings.Count(out, "status 502") != 1 || strings.Count(out, "status 401") != 1 {
 		t.Errorf("want one warning each for the 502 and the 401:\n%s", out)
-	}
-}
-
-// A refused batch (400, 413) is that batch's fault: dropped, no pause.
-func TestEmitterNoPauseOnBadBatch(t *testing.T) {
-	f := &fakeCollector{respond: func(n int, _ *http.Request) (*http.Response, error) {
-		if n == 0 {
-			return answer(http.StatusRequestEntityTooLarge, nil), nil
-		}
-		return answer(http.StatusNoContent, nil), nil
-	}}
-	tun := testTuning()
-	tun.maxBatch = 1
-	e := startTest(t, tun, f)
-	e.Enqueue(Event{IP: testIP, Path: "/1"})
-	e.Enqueue(Event{IP: testIP, Path: "/2"})
-	shutdown(t, e)
-	if s := e.Stats(); s.Failed != 1 || s.Sent != 1 || s.Dropped != 0 {
-		t.Errorf("stats %+v, want 1 failed, 1 sent", s)
 	}
 }
 
@@ -811,18 +754,14 @@ func TestNilEmitterTakesNothing(*testing.T) {
 // The counters reach the log; the key never does, not even when Trakk refuses it.
 func TestEmitterLogs(t *testing.T) {
 	var buf safeBuffer
-	f := &fakeCollector{respond: func(n int, _ *http.Request) (*http.Response, error) {
-		if n == 0 {
-			return answer(http.StatusUnauthorized, nil), nil
-		}
-		return answer(http.StatusNoContent, nil), nil
-	}}
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	f := &fakeCollector{respond: answers(http.StatusUnauthorized, http.StatusNoContent)}
 	tun := testTuning()
-	tun.maxBatch, tun.backoffMin = 1, time.Nanosecond
+	tun.maxBatch, tun.now = 1, c.now
 	e := start(testCfg, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), tun, f)
 	e.Enqueue(Event{IP: testIP, Path: "/1"})
 	waitFor(t, "the failure", func() bool { return e.Stats().Failed == 1 })
-	time.Sleep(time.Millisecond)
+	c.add(time.Minute)
 	e.Enqueue(Event{IP: testIP, Path: "/2"})
 	waitFor(t, "the recovery", func() bool { return e.Stats().Sent == 1 })
 	shutdown(t, e)

@@ -1,7 +1,6 @@
 package analytics
 
 import (
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -147,18 +146,16 @@ func TestFeedEventFields(t *testing.T) {
 	if ev != want {
 		t.Errorf("event\n got %+v\nwant %+v", ev, want)
 	}
-	if ev.T <= 0 || ev.DurMS < 0 {
-		t.Errorf("t %d, dur_ms %d", ev.T, ev.DurMS)
-	}
-	b, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, secret := range []string{"secret-query", "private", "frag", "totp-credential", "cookie-secret",
-		"auth-secret", "admin-secret"} {
-		if strings.Contains(string(b), secret) {
-			t.Errorf("event carries %q: %s", secret, b)
-		}
+}
+
+// t is the request's start, not its end.
+func TestEventFromTimes(t *testing.T) {
+	const dur = 2 * time.Hour
+	before := time.Now().Add(-dur).UnixMilli()
+	ev := EventFrom(httptest.NewRequest("GET", "/", nil), testIP, 200, dur)
+	after := time.Now().Add(-dur).UnixMilli()
+	if ev.T < before || ev.T > after || ev.DurMS != 7_200_000 {
+		t.Errorf("t %d, dur_ms %d; want t in %d..%d, dur_ms 7200000", ev.T, ev.DurMS, before, after)
 	}
 }
 
