@@ -389,9 +389,10 @@ func Redact(s string) string {
 // credential hides.
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || strings.Contains(u.EscapedPath()+u.RawQuery+u.EscapedFragment(), "@") {
 		// No host to trust the parts by ("user:pw@host/v1" parses with the
-		// user as its scheme): cut by hand what the parser would have.
+		// user as its scheme, "https://user:12/pw@host" with the user as its
+		// host): cut by hand what the parser would have.
 		scheme, rest, ok := strings.Cut(raw, "://")
 		if ok {
 			scheme += "://"
@@ -401,7 +402,9 @@ func redactURL(raw string) string {
 		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
 			rest = rest[i+1:]
 		}
-		rest, _, _ = strings.Cut(rest, "?")
+		if i := strings.IndexAny(rest, "?#"); i >= 0 {
+			rest = rest[:i]
+		}
 		return Redact(scheme + rest)
 	}
 	u.RawQuery = ""

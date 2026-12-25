@@ -365,6 +365,10 @@ func validateBaseURL(raw string, allowLoopbackHTTP bool) error {
 		return fmt.Errorf("base_url %q has no host", raw)
 	case u.RawQuery != "" || u.Fragment != "" || u.User != nil:
 		return fmt.Errorf("base_url %q must be a bare root: no query, fragment or credentials", raw)
+	case u.Port() != "" && strings.Contains(u.EscapedPath(), "@"):
+		// "https://user:12/pw@host": dialing it would print the password's
+		// digits as the port.
+		return fmt.Errorf("base_url %q holds credentials with an unescaped slash", raw)
 	}
 	path := strings.TrimRight(u.Path, "/")
 	routes := []string{routeChat, routeResponses, routeMessages, routeEmbeddings, routeDecisions, routeModels}

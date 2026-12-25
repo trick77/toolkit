@@ -120,15 +120,24 @@ func TestEmbed_EmptyVectorIsRefused(t *testing.T) {
 	}
 }
 
-// userinfo in a base URL that does not parse, or lost its scheme, is still a
-// password.
+// userinfo in a base URL that does not parse, lost its scheme, or reads as a
+// port and a path is still a password.
 func TestBaseURL_UserinfoNeverPrints(t *testing.T) {
-	for _, raw := range []string{"https://user:hunter2@host:80x/v1", "https://user:hunter2@gw example/v1", "user:hunter2@gw.example/v1"} {
+	for _, raw := range []string{
+		"https://user:hunter2@host:80x/v1", "https://user:hunter2@gw example/v1", "user:hunter2@gw.example/v1",
+		"https://user:123/hunter2@gw.example/v1", "https://user:123?hunter2@gw.example/v1", "https://user:123#hunter2@gw.example/v1",
+	} {
+		if got := redactURL(raw); strings.Contains(got, "123") {
+			t.Errorf("redactURL = %q, want no head of the password", got)
+		}
 		if got := redactURL(raw); strings.Contains(got, "hunter2") {
 			t.Errorf("redactURL = %q", got)
 		}
 		if err := validateBaseURL(raw, false); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("validateBaseURL: %v", err)
+		}
+		if strings.Contains(raw, "user:123") {
+			continue // parses, so a call would dial the host "user"
 		}
 		_, _, err := clientOn(t, raw).Chat(context.Background(), hiRequest())
 		if err == nil || strings.Contains(err.Error(), "hunter2") {
