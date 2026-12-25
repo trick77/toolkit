@@ -42,7 +42,8 @@ var gptImage2Prices = []struct {
 // Cost is what fal bills in nano-USD for one image of width×height made by
 // model from inputs (each a base image's width and height, 0×0 when unknown:
 // billed as one megapixel). It reports false for a model without a known
-// price. The sizes are the ones sent to fal (Image.Width, Image.Height).
+// price. The output size is the one sent to fal; Image may hold the size fal
+// reports instead.
 func Cost(model string, width, height int, inputs ...[2]int) (nanoUSD int64, ok bool) {
 	if model == ModelGPTImage2 {
 		return nearestGPTImage2Price(width, height), true
@@ -91,5 +92,5 @@ func shapeOf(w, h int) int {
 
 // megapixels is w×h in fal's billed megapixels, rounded up, at least one.
 func megapixels(w, h int) int {
-	return max(1, (w*h+megapixel-1)/megapixel)
+	return max(1, (max(w, 0)*max(h, 0)+megapixel-1)/megapixel)
 }

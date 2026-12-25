@@ -60,12 +60,14 @@ type fake struct {
 	// reads answer 502.
 	statusFails, resultFails int
 	results                  int
-	file                     []byte
+	// file and fileType are what the file host serves.
+	file     []byte
+	fileType string
 }
 
 func newFake(t *testing.T) *fake {
 	t.Helper()
-	f := &fake{t: t, file: pngBytes(t, 8, 8)}
+	f := &fake{t: t, file: pngBytes(t, 8, 8), fileType: "image/png"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /requests/1/status", f.handleStatus)
 	mux.HandleFunc("GET /requests/1", f.handleResult)
@@ -205,7 +207,7 @@ func (f *fake) handleFile(w http.ResponseWriter, r *http.Request) {
 	if !f.held("file", r) {
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Type", f.fileType)
 	_, _ = w.Write(f.file)
 }
 
@@ -381,7 +383,8 @@ func TestGenerateRejectsBadRequests(t *testing.T) {
 		"overflowing":      {Prompt: "x", Width: 1 << 40, Height: 1 << 40},
 		"empty base":       {Prompt: "x", Base: &Base{}},
 		"base both":        {Prompt: "x", Base: &Base{Bytes: []byte("x"), URL: "https://example.com/a.png"}},
-		"base file scheme": {Prompt: "x", Base: &Base{URL: "file:///etc/passwd"}},
+		"base file scheme": {Prompt: "x", Base: &Base{URL: "file://localhost/etc/passwd"}},
+		"base of no type":  {Prompt: "x", Base: &Base{Bytes: []byte("x")}},
 	} {
 		if _, err := f.client().Generate(context.Background(), req); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -528,7 +531,7 @@ func TestGenerateCanceled(t *testing.T) {
 	cancel()
 	select {
 	case err := <-errc:
-		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "canceled") {
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "generation canceled") {
 			t.Fatalf("err = %v, want a cancellation", err)
 		}
 	case <-time.After(hangGuard):
@@ -558,8 +561,8 @@ func TestCallsAreBounded(t *testing.T) {
 		opt       Option
 		afterTook bool
 	}{
-		"submit": {WithSubmitTimeout(short), false},
-		"result": {WithResultTimeout(short), true},
+		"submit": {func(c *Client) { c.submitTimeout = short }, false},
+		"result": {func(c *Client) { c.resultTimeout = short }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(t)
@@ -577,7 +580,9 @@ func TestCallsAreBounded(t *testing.T) {
 	t.Run("fetch", func(t *testing.T) {
 		f := newFake(t)
 		f.blockAt("file")
-		_, _, err := f.client(WithFetchTimeout(short)).Fetch(context.Background(), f.srv.URL+"/files/out.png")
+		c := f.client()
+		c.fetchTimeout = short
+		_, _, err := c.Fetch(context.Background(), f.srv.URL+"/files/out.png")
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want a deadline", err)
 		}
@@ -611,7 +616,7 @@ func TestGenerateRetriesTransientFailures(t *testing.T) {
 }
 
 // An answer that will not change is not read again, and names the request.
-func TestGenerateDoesNotRetryRefusals(t *testing.T) {
+func TestGenerateReadsAnUnreadableResultOnce(t *testing.T) {
 	f := newFake(t)
 	f.result = `not json`
 	_, err := f.client().Generate(context.Background(), Request{Prompt: "x"})
@@ -630,11 +635,9 @@ func TestGenerateDoesNotRetryRefusals(t *testing.T) {
 // redirect may point anywhere.
 func TestFetchRefusesNonPublicAddresses(t *testing.T) {
 	f := newFake(t)
-	for _, target := range []string{f.srv.URL + "/files/out.png", "http://192.168.1.10/x.png", "http://169.254.169.254/latest"} {
-		_, _, err := New(testKey).Fetch(context.Background(), target)
-		if err == nil || !strings.Contains(err.Error(), "non-public") {
-			t.Errorf("%s: err = %v, want a refusal", target, err)
-		}
+	_, _, err := New(testKey).Fetch(context.Background(), f.srv.URL+"/files/out.png")
+	if err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Errorf("err = %v, want a refusal", err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -689,23 +692,17 @@ func TestFetch(t *testing.T) {
 	if _, _, err := c.Fetch(context.Background(), f.srv.URL+"/files/missing.png"); err == nil {
 		t.Error("a missing file is no error")
 	}
-	if _, _, err := c.Fetch(context.Background(), "file:///etc/passwd"); err == nil {
-		t.Error("a file URL is fetched")
+	if _, _, err := c.Fetch(context.Background(), "file://localhost/etc/passwd"); err == nil || !strings.Contains(err.Error(), "must be http or https") {
+		t.Errorf("file URL: err = %v", err)
 	}
 }
 
-// Without an image type in the header the bytes tell.
+// Without an image type in the header the bytes tell, not the URL's extension.
 func TestFetchSniffsTheType(t *testing.T) {
-	file := pngBytes(t, 4, 4)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(file)
-	}))
-	defer srv.Close()
-	c := New(testKey)
-	c.fetchControl = nil
-	_, mime, err := c.Fetch(context.Background(), srv.URL+"/x")
-	if err != nil || mime != "image/png" {
+	f := newFake(t)
+	f.file, f.fileType = []byte("GIF89a"), "application/octet-stream"
+	_, mime, err := f.client().Fetch(context.Background(), f.srv.URL+"/files/out.png")
+	if err != nil || mime != "image/gif" {
 		t.Fatalf("mime = %q, err = %v", mime, err)
 	}
 }

@@ -169,35 +169,6 @@ func WithPollInterval(d time.Duration) Option {
 	}
 }
 
-// WithSubmitTimeout bounds the submit; default 2 min, an edit uploads its
-// base image with it.
-func WithSubmitTimeout(d time.Duration) Option {
-	return func(c *Client) {
-		if d > 0 {
-			c.submitTimeout = d
-		}
-	}
-}
-
-// WithResultTimeout bounds reading the result once the picture is done;
-// default 1 min.
-func WithResultTimeout(d time.Duration) Option {
-	return func(c *Client) {
-		if d > 0 {
-			c.resultTimeout = d
-		}
-	}
-}
-
-// WithFetchTimeout bounds one Fetch, download included; default 1 min.
-func WithFetchTimeout(d time.Duration) Option {
-	return func(c *Client) {
-		if d > 0 {
-			c.fetchTimeout = d
-		}
-	}
-}
-
 // New returns a client for the fal key.
 func New(key string, opts ...Option) *Client {
 	c := &Client{
@@ -206,7 +177,7 @@ func New(key string, opts ...Option) *Client {
 		http:          http.DefaultClient,
 		pollInterval:  defaultPollInterval,
 		pollTimeout:   DefaultPollTimeout,
-		submitTimeout: 2 * time.Minute,
+		submitTimeout: 2 * time.Minute, // an edit uploads its base image
 		resultTimeout: time.Minute,
 		fetchTimeout:  time.Minute,
 		maxImage:      MaxImageBytes,
@@ -242,8 +213,9 @@ type Request struct {
 	AspectRatio string
 	// Width and Height in pixels, 0 for unset. Both set win over AspectRatio;
 	// one set completes from it. Without a size FLUX.2 draws within
-	// 1024×1024, GPT Image at about 2 MP. The size sent is fitted to the
-	// model's grid and limits: Image reports it.
+	// 1024×1024, GPT Image at about 2 MP, which also caps an explicit size.
+	// The size sent is fitted to the model's grid and limits: Image reports
+	// it.
 	Width, Height int
 	// Format is "png" (default) or "jpeg".
 	Format string
@@ -323,7 +295,7 @@ func (c *Client) await(ctx context.Context, job job, submitted submitResponse) (
 	// With the safety checker on (see submit) a flagged picture comes back
 	// as a black frame: an error, not a blank image.
 	if len(result.HasNSFWConcepts) > 0 && result.HasNSFWConcepts[0] {
-		return Image{}, fmt.Errorf("fal blocked the generated image; try a different prompt: %w", ErrModerated)
+		return Image{}, fmt.Errorf("generated image %w; try a different prompt", ErrModerated)
 	}
 	if len(result.Images) == 0 || strings.TrimSpace(result.Images[0].URL) == "" {
 		return Image{}, errors.New("fal result did not include an image URL")
@@ -375,7 +347,7 @@ func (c *Client) Fetch(ctx context.Context, imageURL string) ([]byte, string, er
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxImage+1))
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("fal: image download failed: %w", err)
 	}
 	if int64(len(body)) > c.maxImage {
 		return nil, "", fmt.Errorf("fal: image is larger than %d MiB", c.maxImage>>20)
@@ -450,7 +422,8 @@ func (c *Client) prepare(req Request) (job, error) {
 	return j, nil
 }
 
-// baseImage is the base as fal takes it, and its size (0, 0 when unknown).
+// baseImage is the base as fal takes it, and its size (not both positive
+// when unknown).
 func baseImage(b Base) (string, int, int, error) {
 	link := strings.TrimSpace(b.URL)
 	switch {
@@ -466,22 +439,17 @@ func baseImage(b Base) (string, int, int, error) {
 		if u, err := url.Parse(link); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return "", 0, 0, errors.New("fal: base image URL must be http or https")
 		}
-		if w <= 0 || h <= 0 {
-			w, h = 0, 0
-		}
 		return link, w, h, nil
 	}
 	if w <= 0 || h <= 0 {
 		w, h = dimensions(b.Bytes)
 	}
-	// The type is read from the bytes themselves: fal rejects a declared
-	// type that does not match.
 	mime := strings.Split(http.DetectContentType(b.Bytes), ";")[0]
 	if !strings.HasPrefix(mime, "image/") {
 		mime = strings.TrimSpace(strings.Split(b.Mime, ";")[0])
 	}
 	if !strings.HasPrefix(mime, "image/") {
-		mime = "image/png"
+		return "", 0, 0, errors.New("fal: base image type unknown; set Mime")
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(b.Bytes), w, h, nil
 }
@@ -638,18 +606,13 @@ func (c *Client) result(ctx context.Context, responseURL string) (resultResponse
 		if err == nil {
 			return out, nil
 		}
-		if ctx.Err() != nil {
-			return resultResponse{}, fmt.Errorf("fal result not read: %w (last try: %w)", ctx.Err(), err)
-		}
 		if !transient(err) {
 			return resultResponse{}, err
 		}
-		pause := time.NewTimer(c.pollInterval)
 		select {
 		case <-ctx.Done():
-			pause.Stop()
 			return resultResponse{}, fmt.Errorf("fal result not read: %w (last try: %w)", ctx.Err(), err)
-		case <-pause.C:
+		case <-time.After(c.pollInterval):
 		}
 	}
 }
@@ -725,7 +688,7 @@ func isContentPolicy(text string) bool {
 }
 
 func promptBlocked() error {
-	return fmt.Errorf("fal blocked the prompt (content policy); revise the prompt and try again: %w", ErrModerated)
+	return fmt.Errorf("prompt %w; revise it and try again", ErrModerated)
 }
 
 // httpError turns a non-2xx queue answer into an error. A moderation refusal
