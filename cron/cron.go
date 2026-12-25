@@ -35,28 +35,6 @@ const resolveAttempts = 50
 // floor allows.
 var ErrTooOften = errors.New("the schedule runs too often")
 
-// ErrZone is a timezone name that names no zone, or the server's own.
-var ErrZone = errors.New("unknown timezone")
-
-// LoadLocation resolves a timezone name: "" and "UTC" are UTC, every other
-// one is an IANA "Area/City". "Local" is refused, it is the server's zone,
-// never a user's; so are the files a host's zoneinfo holds beside the zones
-// ("localtime", "posixrules"), which load on the host and not in a container.
-func LoadLocation(name string) (*time.Location, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || name == "UTC" {
-		return time.UTC, nil
-	}
-	if !strings.Contains(name, "/") {
-		return nil, fmt.Errorf("%w %q", ErrZone, name)
-	}
-	loc, err := time.LoadLocation(name)
-	if err != nil || loc == time.Local {
-		return nil, fmt.Errorf("%w %q", ErrZone, name)
-	}
-	return loc, nil
-}
-
 // ErrNeverRuns is a schedule with no run in the next five years (a 30th of
 // February).
 var ErrNeverRuns = errors.New("the schedule never runs")
@@ -413,8 +391,8 @@ func drawField(part string, f field, rng *rand.Rand) (string, error) {
 	return strings.Join(items, ","), nil
 }
 
-// ValidTemplate reports whether template is five fields of known tokens, so a
-// gate reply that is not a template fails before anything is drawn.
+// ValidTemplate reports whether template is five fields of known tokens,
+// without drawing anything: a check for input from outside.
 func ValidTemplate(template string) bool {
 	parts := strings.Fields(template)
 	if len(parts) != len(fields) {
