@@ -126,7 +126,8 @@ bounds, and a failure says which one fired. Completion is asserted by `[DONE]` o
 looks exactly like a finished one. An `error` frame arriving inside a `200` stream
 is surfaced rather than read as an empty answer, and a frame of the answer that does
 not decode ends in `ErrMalformedResponse` beside the partial result, never in a
-clean answer with a hole.
+clean answer with a hole. A non-streamed reply with such a block or item fails the
+same way, without a partial.
 
 **Can present as opencode.** Some endpoints are sold as one client's backend and
 treat a neutral `User-Agent` as a bot. A provider marked `emulate_opencode` in

@@ -32,8 +32,8 @@ import (
 //     part of the answer. The scan goes on (usage arrives last) and the stream
 //     ends in ErrMalformedResponse beside the partial result, with no finish
 //     event after the loss. Messages does the same for message_delta and the
-//     block and delta types it knows; Responses need not, its
-//     completed event carries the whole answer.
+//     block and delta types it knows; Responses need not, its completed event
+//     carries the whole answer (an item lost in there: decodeResponse).
 //   - Completion is ASSERTED, never inferred. Only "[DONE]" or a finish_reason
 //     ends a stream cleanly. A connection dropped mid-answer ends the scan
 //     exactly as a finished one does — cleanly, with no read error — so
@@ -327,7 +327,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	// ends the scan but not the assembly: what arrived before it is still
 	// returned beside it, since Collect promises the paid-for partial.
 	var frameErr error
-	var lost lostFrames
+	var lost lostParts
 
 	// Non-data lines never reach the loop: deliberately no guard.arm for
 	// them. See the doc comment.
@@ -437,7 +437,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 	case lines.err() != nil:
 		endErr = lines.err()
 	case lost.n > 0:
-		endErr = lost.err(&res)
+		endErr = lost.err(res.Events, "stream frames")
 	case !res.Done && res.FinishReason == "":
 		endErr = endedWithout(&res, "finish_reason or "+doneMarker)
 	}
@@ -576,19 +576,25 @@ func decodeRawFrame(payload string) (f rawFrame) {
 	return f
 }
 
-// lostFrames counts the frames that took part of the answer with them. The
-// scan goes on after one, since usage arrives last; the error comes at the end.
-type lostFrames struct {
+// lostParts counts the parts of a reply that took some of the answer with them:
+// a stream's frames, a whole reply's blocks or items. Reading goes on after
+// one, since a stream's usage arrives last; the error comes at the end.
+type lostParts struct {
 	n     int
 	first string
 }
 
-// add records a frame by its decode error, as field path and JSON kind only:
+// add records a part by its decode error, as field path and JSON kind only:
 // the error itself can quote a number out of the answer. at is the field that
-// was decoded, "" for the whole frame.
-func (l *lostFrames) add(at string, err error) {
+// was decoded, "" for a whole frame. A nil err is a part that decoded without
+// saying what it is.
+func (l *lostParts) add(at string, err error) {
 	l.n++
 	if l.n > 1 {
+		return
+	}
+	if err == nil {
+		l.first = at + " has no type"
 		return
 	}
 	kind := "unreadable"
@@ -600,9 +606,11 @@ func (l *lostFrames) add(at string, err error) {
 	l.first = cmp.Or(at, "frame") + " is " + kind
 }
 
-func (l *lostFrames) err(res *StreamResult) error {
-	return fmt.Errorf("llmwire: %w: %d of %d stream frames did not decode, first: %s",
-		ErrMalformedResponse, l.n, res.Events, l.first)
+// err is the error for the lost among total parts; what names them. It never
+// carries the body: that is the answer.
+func (l *lostParts) err(total int64, what string) error {
+	return fmt.Errorf("llmwire: %w: %d of %d %s did not decode, first: %s",
+		ErrMalformedResponse, l.n, total, what, l.first)
 }
 
 // frameMeter records the silences between `data:` frames, shared by all three

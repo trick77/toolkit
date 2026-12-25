@@ -387,17 +387,38 @@ func decodeMessage(redact redactor, raw json.RawMessage) (turn, error) {
 	}
 	t := turn{model: w.Model, usage: parseMessagesUsage(w.Usage)}
 	var b assembler
-	for _, rawBlock := range w.Content {
+	var lost lostParts
+	for i, rawBlock := range w.Content {
 		var blk wireBlock
-		if json.Unmarshal(rawBlock, &blk) != nil {
+		if err := json.Unmarshal(rawBlock, &blk); err != nil || blk.Type == "" {
 			b.unreplayable = true
+			// null and {} hold nothing to lose.
+			if compactJSON(rawBlock) != "{}" && answerBlock(rawBlock) {
+				lost.add(fmt.Sprintf("content.%d", i), err)
+			}
 			continue
 		}
 		b.block(blk, rawBlock)
 	}
 	b.into(&t)
 	t.finish = messagesFinish(w.StopReason, len(t.calls))
-	return t, checkAnswered(redact, t, raw)
+	err := checkAnswered(redact, t, raw)
+	// As in the stream: only a broken schema goes ahead of the loss.
+	if lost.n > 0 && !errors.Is(err, ErrSchemaEnforcement) {
+		err = lost.err(int64(len(w.Content)), "content blocks")
+	}
+	return t, err
+}
+
+// answerBlock says whether an unreadable content block took part of the answer
+// with it: one of the types this package reads, or one that does not say what
+// it is. A vendor's own type is skipped.
+func answerBlock(raw json.RawMessage) bool {
+	switch rawType(raw) {
+	case "", "text", "thinking", "redacted_thinking", "tool_use":
+		return true
+	}
+	return false
 }
 
 // assembler builds a turn's text, reasoning, calls and replay blocks from its
@@ -701,7 +722,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		stopReason string
 		completed  bool
 		frameErr   error
-		lost       lostFrames
+		lost       lostParts
 		a          assembler
 	)
 
@@ -747,10 +768,10 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			}
 		case "content_block_start":
 			sb := &streamBlock{}
-			if err := json.Unmarshal(ev.ContentBlock, &sb.blk); err != nil {
+			if err := json.Unmarshal(ev.ContentBlock, &sb.blk); err != nil || sb.blk.Type == "" {
 				a.unreplayable = true
-				switch rawType(ev.ContentBlock) {
-				case "", "text", "thinking", "redacted_thinking", "tool_use":
+				// Even null or {}: its deltas may follow, for a block nobody named.
+				if answerBlock(ev.ContentBlock) {
 					lost.add("content_block", err)
 				}
 				continue
@@ -853,7 +874,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			// What checkAnswered misses may be what was lost. A broken schema
 			// stands: that reply is discarded whole.
 			if !errors.Is(err, ErrSchemaEnforcement) {
-				err = lost.err(&res)
+				err = lost.err(res.Events, "stream frames")
 			}
 			return res, err
 		}
@@ -866,7 +887,7 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 	case lines.err() != nil:
 		return res, lines.err()
 	case lost.n > 0:
-		return res, lost.err(&res)
+		return res, lost.err(res.Events, "stream frames")
 	default:
 		return res, endedWithout(&res, "message_stop")
 	}
