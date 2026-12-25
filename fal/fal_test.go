@@ -434,6 +434,42 @@ func TestGenerateValidationErrorIsNotModeration(t *testing.T) {
 	}
 }
 
+// The echo of a long prompt does not hide that either: the reply is read whole
+// to judge it, the error keeps its start.
+func TestGenerateLongValidationErrorIsNotModeration(t *testing.T) {
+	prompt := "a moderate breeze " + strings.Repeat("x", MaxPromptRunes-100)
+	f := newFake(t)
+	f.submitStatus = http.StatusUnprocessableEntity
+	f.submitBody = `{"detail":[{"type":"value_error","msg":"too wide","input":{"prompt":"` + prompt + `","pad":"` + prompt + `"}}]}`
+	_, err := f.client().Generate(context.Background(), Request{Prompt: prompt})
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || errors.Is(err, ErrModerated) {
+		t.Fatalf("err = %.200v, want an HTTPError that is no refusal", err)
+	}
+	if len(httpErr.Body) > 4096 || !strings.Contains(httpErr.Body, "too wide") {
+		t.Errorf("Body of %d bytes: %.100s", len(httpErr.Body), httpErr.Body)
+	}
+}
+
+// More time never means less polling: the reserve for reading the result
+// shrinks with what is left.
+func TestPollBudget(t *testing.T) {
+	last := time.Duration(0)
+	for left := time.Second; left <= 3*time.Minute; left += time.Second {
+		got := pollBudget(DefaultPollTimeout, left)
+		if got < last || got >= left {
+			t.Fatalf("%v left: %v of polling, %v with a second less", left, got, last)
+		}
+		last = got
+	}
+	if last != DefaultPollTimeout {
+		t.Errorf("3m left: %v, want the full %v", last, DefaultPollTimeout)
+	}
+	if got := pollBudget(DefaultPollTimeout, time.Minute); got != time.Minute-resultReserve {
+		t.Errorf("1m left: %v, want all but the reserve", got)
+	}
+}
+
 func TestGenerateStatusFailures(t *testing.T) {
 	for name, tc := range map[string]struct{ status, want string }{
 		"error string":      {`{"status":"ERROR","error":"gpu on fire"}`, "gpu on fire"},

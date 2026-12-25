@@ -87,7 +87,12 @@ func resolveSize(model string, aspect float64, w, h int) (int, int, error) {
 		scale := math.Sqrt(float64(letteringPixels) / float64(w*h))
 		w, h = round16(float64(w)*scale), round16(float64(h)*scale)
 	}
-	w, h = align16(w), align16(h)
+	fits := w*h <= maxOutputPixels
+	if up, down := align16(w), align16(h); fits && up*down > maxOutputPixels {
+		w, h = w/16*16, h/16*16 // the grid must not push a size within the cap over it
+	} else {
+		w, h = up, down
+	}
 	if w < 64 || h < 64 || w*h > maxOutputPixels {
 		return 0, 0, errSize
 	}
