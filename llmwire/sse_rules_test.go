@@ -193,6 +193,205 @@ func TestReadMessagesStream_DoneWithoutMessageStop(t *testing.T) {
 	}
 }
 
+// A frame that is JSON but not in the shape of an answer took part of the
+// answer with it: the partial result comes back beside an error that names the
+// field and never the value.
+func TestLostFrame_ChatAndMessages(t *testing.T) {
+	const (
+		chatA     = `data: {"choices":[{"delta":{"content":"a"}}]}`
+		chatParts = `data: {"choices":[{"delta":{"content":[{"type":"text","text":"SECRET"}]}}]}`
+		chatCall  = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{"}}]}}]}`
+		chatUsage = `data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":7}}`
+
+		msgText  = `data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`
+		msgA     = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}`
+		msgParts = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":["SECRET"]}}`
+		msgEnd   = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}`
+		msgStop  = `data: {"type":"message_stop"}`
+	)
+	msgStart := opusStream[0]
+	for name, tc := range map[string]struct {
+		read    sseReader
+		lines   []string
+		want    string // in the error
+		content string
+		output  int64
+	}{
+		"chat: content as parts, usage later": {readFixture, []string{chatA, chatParts, chatA, stopFrame, chatUsage, doneFrame},
+			"1 of 6 stream frames did not decode, first: choices.delta.content is array", "aa", 7},
+		"chat: string tool index": {readFixture, []string{chatCall,
+			`data: {"choices":[{"delta":{"content":"SECRET","tool_calls":[{"index":"0","function":{"arguments":"SECRET"}}]}}]}`, stopFrame},
+			"choices.delta.tool_calls.index is string", "", 0},
+		"chat: number": {readFixture, []string{chatA,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":424242.5}]}}]}`, stopFrame},
+			"choices.delta.tool_calls.index is number", "a", 0},
+		"chat: choices of another kind": {readFixture, []string{chatA, `data: {"choices":"SECRET"}`, stopFrame},
+			"choices is string", "a", 0},
+		"chat: finish chunk with usage": {readFixture, []string{chatA,
+			`data: {"choices":[{"delta":{"content":["SECRET"]},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":7}}`},
+			"choices.delta.content is array", "a", 7},
+		"chat: two lost, first named": {readFixture, []string{chatParts, `data: {"choices":"SECRET"}`, stopFrame},
+			"2 of 3 stream frames did not decode, first: choices.delta.content is array", "", 0},
+		"messages: text delta": {readMessagesBody, []string{msgStart, msgText, msgA, msgParts, msgA, msgEnd, msgStop},
+			"1 of 7 stream frames did not decode, first: delta.text is array", "aa", 7},
+		"messages: block start": {readMessagesBody, []string{msgStart,
+			`data: {"type":"content_block_start","index":"0","content_block":{"type":"text","text":"SECRET"}}`, msgA, msgEnd, msgStop},
+			"index is string", "", 7},
+		// Without its stop_reason the turn would also fail checkAnswered.
+		"messages: message_delta with usage": {readMessagesBody, []string{msgStart, msgText, msgA,
+			`data: {"type":"message_delta","delta":{"stop_reason":424242},"usage":{"output_tokens":7}}`, msgStop},
+			"delta.stop_reason is number", "a", 7},
+		"messages: no message_stop": {readMessagesBody, []string{msgStart, msgText, msgA, msgParts},
+			"delta.text is array", "a", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := tc.read(t, sseBody(tc.lines))
+			// encoding/json puts array positions into the path, or not, by GOEXPERIMENT.
+			if !errors.Is(err, ErrMalformedResponse) || !strings.Contains(strings.ReplaceAll(err.Error(), ".0.", "."), tc.want) {
+				t.Fatalf("err = %v, want ErrMalformedResponse with %q", err, tc.want)
+			}
+			if s := err.Error(); strings.Contains(s, "SECRET") || strings.Contains(s, "4242") {
+				t.Errorf("err = %v quotes the frame", err)
+			}
+			if res.Content != tc.content || Tokens(res.Usage.Output.Total) != tc.output {
+				t.Errorf("content %q, output tokens %d; want %q, %d", res.Content, Tokens(res.Usage.Output.Total), tc.content, tc.output)
+			}
+			if res.ResponseItems != nil {
+				t.Errorf("ResponseItems = %s, want none: the turn is incomplete", res.ResponseItems)
+			}
+		})
+	}
+}
+
+// An error the endpoint reported, and then a failed read, say more than the
+// lost frame; the error counts inside the undecodable frame itself too.
+func TestLostFrame_Precedence(t *testing.T) {
+	const (
+		chatLost = `data: {"choices":[{"delta":{"content":["x"]}}]}`
+		msgLost  = `data: {"type":"content_block_delta","index":0,"delta":{"text":["x"]}}`
+	)
+	overlong := "data: " + strings.Repeat("x", maxStreamLine+1)
+	for name, tc := range map[string]struct {
+		read  sseReader
+		lines []string
+		code  string // of the *APIError; empty: the read error
+	}{
+		"chat: error frame after":     {readFixture, []string{chatLost, `data: {"error":{"message":"boom","code":"500"}}`}, "500"},
+		"chat: error in frame":        {readFixture, []string{`data: {"choices":"","error":{"message":"boom","code":"500"}}`}, "500"},
+		"chat: read error":            {readFixture, []string{chatLost, overlong}, ""},
+		"messages: error frame after": {readMessagesBody, []string{msgLost, `data: {"type":"error","error":{"type":"overloaded_error","message":"boom"}}`}, "overloaded_error"},
+		"messages: error in frame":    {readMessagesBody, []string{`data: {"type":"error","index":"x","error":{"type":"overloaded_error","message":"boom"}}`}, "overloaded_error"},
+		"messages: gateway error":     {readMessagesBody, []string{`data: {"delta":"x","error":{"message":"boom","code":"500"}}`}, "500"},
+		"messages: error in delta": {readMessagesBody, []string{
+			`data: {"type":"content_block_delta","delta":"x","error":{"message":"boom","code":"500"}}`}, "500"},
+		"messages: read error": {readMessagesBody, []string{msgLost, overlong}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := tc.read(t, sseBody(tc.lines))
+			var apiErr *APIError
+			switch {
+			case tc.code == "":
+				if err == nil || !strings.Contains(err.Error(), "reading stream") {
+					t.Errorf("err = %v, want the read error", err)
+				}
+			case !errors.As(err, &apiErr) || apiErr.Code != tc.code:
+				t.Errorf("err = %v, want the endpoint's %s", err, tc.code)
+			}
+		})
+	}
+}
+
+// What carries no part of the answer is skipped, whatever its shape.
+func TestUndecodableFrameWithoutAnswerIsSkipped(t *testing.T) {
+	notAnObject := []string{`data: ping`, `data: {"choices":[`, `data: "ping"`, `data: 1`, `data: [1]`, `data: null`}
+	for name, tc := range map[string]struct {
+		read   sseReader
+		lines  []string
+		extra  []string
+		events int
+	}{
+		"chat": {readFixture, hiStream,
+			append([]string{`data: {"choices":null,"delta":1}`, `data: {"choices":[],"index":"x"}`, `data: {"index":"x"}`}, notAnObject...), 9},
+		// The ping is no event, undecodable or not.
+		"messages": {readMessagesBody, opusStream,
+			append([]string{`data: {"type":"vendor_event","index":"x","delta":["y"]}`, `data: {"type":7}`,
+				`data: {"type":"ping","index":"x"}`}, notAnObject...), 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want, err := tc.read(t, sseBody(tc.lines))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tc.read(t, sseBody(append(append([]string{}, tc.extra...), tc.lines...)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Content != want.Content || !reflect.DeepEqual(got.ToolCalls, want.ToolCalls) || len(got.ResponseItems) != len(want.ResponseItems) {
+				t.Errorf("result = %+v, want %+v", got, want)
+			}
+			if n := int(got.Events - want.Events); n != tc.events {
+				t.Errorf("%d extra events, want %d", n, tc.events)
+			}
+		})
+	}
+}
+
+// The recovery tail runs on this ending as on every other: the markup is cut
+// and its call recovered beside the error.
+func TestLostFrame_RecoveryTailStillRuns(t *testing.T) {
+	res, _, _, err := readSSE(t, sseBody([]string{
+		`data: {"choices":[{"delta":{"content":"hi <tool_invocation name=\"f\" arguments={\"x\":1} />"}}]}`,
+		`data: {"choices":[{"delta":{"content":["x"]}}]}`, stopFrame,
+	}), readOpts{recovery: true, keepErr: true})
+	if !errors.Is(err, ErrMalformedResponse) {
+		t.Fatalf("err = %v, want ErrMalformedResponse", err)
+	}
+	if len(res.ToolCalls) != 1 || strings.Contains(res.Content, "tool_invocation") {
+		t.Errorf("result = %+v, want the call recovered", res)
+	}
+}
+
+// The loss reaches a caller through Collect and through the iterator.
+func TestChatStream_LostFrameSurfaces(t *testing.T) {
+	chatLines := []string{`data: {"choices":[{"delta":{"content":["x"]}}]}`, hiStream[0], hiStream[1]}
+	msgLines := append(append([]string{}, opusStream[:9]...),
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":["x"]}}`)
+	msgLines = append(msgLines, opusStream[9:]...)
+	for name, tc := range map[string]struct {
+		lines   []string
+		req     ChatRequest
+		content string
+		finish  bool
+	}{
+		"chat":     {chatLines, hiRequest(), "hi", true},
+		"messages": {msgLines, opusRequest(User("weather?")), "Checking.", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := streamClient(t, sseServer(t, tc.lines).URL)
+			res, err := collectStream(t, c, tc.req)
+			if !errors.Is(err, ErrMalformedResponse) || res.Content != tc.content || !res.Usage.Reported() {
+				t.Errorf("Collect: %+v, err = %v", res, err)
+			}
+
+			s, _, err := c.ChatStream(context.Background(), tc.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			finish := false
+			for s.Next() {
+				finish = finish || s.Event().Kind == EventFinish
+			}
+			if err := s.Err(); !errors.Is(err, ErrMalformedResponse) {
+				t.Errorf("Err() = %v, want ErrMalformedResponse", err)
+			}
+			if finish != tc.finish || s.Result().ResponseItems != nil {
+				t.Errorf("finish event %v, want %v; items %s, want none", finish, tc.finish, s.Result().ResponseItems)
+			}
+		})
+	}
+}
+
 // A complete stream with CRLF line endings parses to what the LF one does.
 func TestCRLFLineEndings_AllReaders(t *testing.T) {
 	for name, tc := range map[string]struct {
