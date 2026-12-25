@@ -1,7 +1,7 @@
 # AGENTS.md
 
 - What lives here: shared libraries that are not base plumbing (integrations with the outside: mcpserver, llmwire,
-  webfetch, applemusic, analytics, notify, geofeed). Base functionality goes to ship's kit; a library for
+  webfetch, applemusic, analytics, notify, geofeed, fal, tavily). Base functionality goes to ship's kit; a library for
   one app stays in that app. User: kit "is more about common base functionality"; a repo per library "is totally
   overblown". llmwire and webfetch were own repos (archived after the move); their rules are their dir's AGENTS.md.
 - One module, one version line, a package per library. No nested go.mod: every new module costs release wiring.
@@ -21,6 +21,9 @@
 - cron: lifted from loom's `internal/schedule`; loom still runs its own copy until it switches. Consumer: flow. The
   floor between runs is the caller's (loom 12 h as a cost brake, flow 1 h). No outside system behind it: here and
   not in kit because it is a feature two apps share, not base plumbing.
+- fal, tavily: lifted from loom's image and search sidecars (`internal/imagegen`, `cmd/loom-search`); loom still runs
+  its own copies until it switches. Second consumer: jamsession. Keys are passed in, never read from the environment.
+  fal reports no price per request: `fal/price.go` holds fal's published rates and goes stale unseen when they change.
 - geofeed: ported from ipverse core, whose `internal/geofeed` now builds on it. ErrEmpty makes lens delete a feed, so it needs proof (no data line at all): servers send block pages, JSON errors and
   text naming the client's address as 200. No 429 retry: the caller comes back a day later. Never import webfetch: it
   pulls goquery and x/net/html into the consumer's binary.
