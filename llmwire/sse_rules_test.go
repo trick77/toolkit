@@ -20,20 +20,12 @@ type sseReader func(t *testing.T, body string) (StreamResult, error)
 
 func readResponsesBody(t *testing.T, body string) (StreamResult, error) {
 	t.Helper()
-	_, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	guard := newStallGuard(cancel, time.Hour, stallHeaders)
-	defer guard.stop()
-	return readResponsesStream(strings.NewReader(body), guard, streamBounds{idle: time.Hour}, nil, Redact, time.Now, time.Now())
+	return readResponsesStream(strings.NewReader(body), quietGuard(t), streamBounds{idle: time.Hour}, nil, Redact, time.Now, time.Now())
 }
 
 func readMessagesBody(t *testing.T, body string) (StreamResult, error) {
 	t.Helper()
-	_, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	guard := newStallGuard(cancel, time.Hour, stallHeaders)
-	defer guard.stop()
-	return readMessagesStream(strings.NewReader(body), guard, streamBounds{idle: time.Hour}, nil, Redact, time.Now, time.Now())
+	return readMessagesStream(strings.NewReader(body), quietGuard(t), streamBounds{idle: time.Hour}, nil, Redact, time.Now, time.Now())
 }
 
 // sseBody joins lines the way sseServer sends them.
@@ -54,14 +46,17 @@ func collectStream(t *testing.T, c *Client, req ChatRequest) (StreamResult, erro
 
 // A gap longer than the idle bound but shorter than ToolCallIdleTimeout is a
 // stall before the tool call starts and not after it.
-func TestToolCallIdleTimeout_ResponsesAndMessages(t *testing.T) {
+func TestToolCallIdleTimeout(t *testing.T) {
+	chatRequest := func(msgs ...Message) ChatRequest { return ChatRequest{Model: "glm-5.3-flash", Messages: msgs} }
 	for name, tc := range map[string]struct {
 		lines     []string
 		req       func(...Message) ChatRequest
 		toolStart int // index of the frame that starts the tool call
+		tool      string
 	}{
-		"responses": {solStream, solRequest, 1},
-		"messages":  {opusStream, opusRequest, 9},
+		"chat":      {toolThenSilence, chatRequest, 1, "create_pdf_file"},
+		"responses": {solStream, solRequest, 1, "get_weather"},
+		"messages":  {opusStream, opusRequest, 9, "get_weather"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -80,7 +75,7 @@ func TestToolCallIdleTimeout_ResponsesAndMessages(t *testing.T) {
 				if err != nil {
 					t.Fatalf("with the bound: %v", err)
 				}
-				if len(res.ToolCalls) != 1 || res.ToolCalls[0].Name != "get_weather" {
+				if len(res.ToolCalls) != 1 || res.ToolCalls[0].Name != tc.tool {
 					t.Fatalf("tool calls = %#v", res.ToolCalls)
 				}
 

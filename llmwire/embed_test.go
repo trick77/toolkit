@@ -445,13 +445,7 @@ func TestEmbed_DimensionsFollowsTheProfile(t *testing.T) {
 		if seen := string(srv.lastBody()); strings.Contains(seen, "dimensions") {
 			t.Errorf("dimensions reached an endpoint that rejects it: %s", seen)
 		}
-		var saw bool
-		for _, w := range warnings {
-			if w.Feature == "dimensions" {
-				saw = true
-			}
-		}
-		if !saw {
+		if !hasWarning(warnings, "dimensions", "") {
 			t.Errorf("warnings = %v, want one about dimensions", warnings)
 		}
 	})

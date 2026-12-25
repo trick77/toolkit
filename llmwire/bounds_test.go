@@ -17,49 +17,6 @@ var toolThenSilence = []string{
 	`data: [DONE]`,
 }
 
-// The silence after the tool name trips the idle guard without the per-request
-// bound and passes with it.
-func TestToolCallIdleTimeout_WidensAfterFirstFragment(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		silence := reply{pauseAfter: 1, pause: 1500 * time.Millisecond}
-		_, err := collectStream(t, bubbleStream(t, 500*time.Millisecond, toolThenSilence, silence), hiRequest())
-		if !errors.Is(err, ErrStreamIdle) {
-			t.Fatalf("without the bound: err = %v, want ErrStreamIdle", err)
-		}
-		if !strings.Contains(err.Error(), "stream idle for 500ms") {
-			t.Errorf("message = %q, want the bound named", err)
-		}
-
-		req := hiRequest()
-		req.ToolCallIdleTimeout = 10 * time.Second
-		res, err := collectStream(t, bubbleStream(t, 500*time.Millisecond, toolThenSilence, silence), req)
-		if err != nil {
-			t.Fatalf("with the bound: %v", err)
-		}
-		if len(res.ToolCalls) != 1 || res.ToolCalls[0].Arguments != `{"blocks":[]}` {
-			t.Fatalf("tool calls = %#v", res.ToolCalls)
-		}
-	})
-}
-
-// The narrow bound still guards the phase BEFORE a tool call: silence during
-// reasoning is a stall whatever the per-request bound says.
-func TestToolCallIdleTimeout_DoesNotWidenBeforeAToolCall(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := bubbleStream(t, 500*time.Millisecond, toolThenSilence, reply{pauseAfter: 0, pause: time.Minute})
-		req := hiRequest()
-		req.ToolCallIdleTimeout = 10 * time.Second
-		_, err := collectStream(t, c, req)
-		if !errors.Is(err, ErrStreamIdle) {
-			t.Fatalf("err = %v, want ErrStreamIdle", err)
-		}
-		// The wide bound would fire in this silence too: the message tells which did.
-		if !strings.Contains(err.Error(), "stream idle for 500ms") {
-			t.Errorf("message = %q, want the narrow bound", err)
-		}
-	})
-}
-
 // Inline markup means the same silence on the model that emits it, so the gate
 // seeing a marker widens too.
 func TestToolCallIdleTimeout_WidensOnInlineMarker(t *testing.T) {
@@ -89,6 +46,15 @@ func TestBoundSentinels(t *testing.T) {
 		_, _, err := c.ChatStream(context.Background(), hiRequest())
 		if !errors.Is(err, ErrNoResponseHeaders) || !strings.Contains(err.Error(), "no response headers within 50ms") {
 			t.Fatalf("headers: err = %v", err)
+		}
+
+		// Headers, then no frame at all.
+		c = bubbleClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		}, Config{HeaderTimeout: time.Second, IdleTimeout: 50 * time.Millisecond, CallTimeout: 5 * time.Second})
+		if _, err = collectStream(t, c, hiRequest()); !errors.Is(err, ErrStreamIdle) {
+			t.Fatalf("no frame: err = %v, want ErrStreamIdle", err)
 		}
 
 		// The whole call outruns its cap while frames keep arriving.

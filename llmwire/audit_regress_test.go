@@ -25,13 +25,7 @@ func TestValidate_ForcedFunctionChoiceRelaxesWithoutTheBit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	var relaxed bool
-	for _, w := range warnings {
-		if w.Feature == "tool_choice" && strings.Contains(w.Details, "relaxed") {
-			relaxed = true
-		}
-	}
-	if !relaxed {
+	if !hasWarning(warnings, "tool_choice", "relaxed") {
 		t.Errorf("warnings = %v, want the relaxation warning on a model that cannot force", warnings)
 	}
 }
@@ -111,13 +105,7 @@ func TestNewRegistry_RefusesContradictions(t *testing.T) {
 			"temperature"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(tc.doc))
-			if err == nil {
-				t.Fatal("loaded clean; the rule is not enforced")
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.want)
-			}
+			wantLoadError(t, tc.doc, tc.want)
 		})
 	}
 }
@@ -142,10 +130,7 @@ func TestNewRegistry_ProviderChangeNeedsAGateway(t *testing.T) {
       cache_write: 0
       output: 0.50
 ` + goodProvenance
-	_, err := NewRegistry([]byte(providers + base + "  - id: r\n    base: m\n    provider: proxy\n    wire_model_id: alias\n"))
-	if err == nil || !strings.Contains(err.Error(), "names no gateway") {
-		t.Fatalf("err = %v, want a refusal naming the missing gateway", err)
-	}
+	wantLoadError(t, providers+base+"  - id: r\n    base: m\n    provider: proxy\n    wire_model_id: alias\n", "names no gateway")
 	reg := registryFrom(t, providers+base+"  - id: r\n    base: m\n    gateway: proxy\n    provider: proxy\n    wire_model_id: alias\n")
 	if p := mustLookup(t, reg, "r"); p.Cost != nil {
 		t.Errorf("route carries the base's cost block %+v; a gateway route is never priced from the table", p.Cost)
@@ -173,19 +158,13 @@ func TestNewRegistry_DerivedFalseOnATightenOnlyKeyIsRefused(t *testing.T) {
     base: base-model
     streaming: {needs_include_usage: false}
 `
-	_, err := NewRegistry([]byte(doc))
-	if err == nil || !strings.Contains(err.Error(), "tighten-only") {
-		t.Fatalf("err = %v, want a refusal of the false", err)
-	}
+	wantLoadError(t, doc, "tighten-only")
 }
 
 // endpoint is a property of the model: a route cannot move a chat model to
 // the embeddings route.
 func TestNewRegistry_DerivedCannotChangeEndpoint(t *testing.T) {
-	_, err := NewRegistry([]byte(chatHead + "  - id: r\n    base: m\n    endpoint: embeddings\n"))
-	if err == nil || !strings.Contains(err.Error(), "endpoint") {
-		t.Fatalf("err = %v, want endpoint refused on a derived entry", err)
-	}
+	wantLoadError(t, chatHead+"  - id: r\n    base: m\n    endpoint: embeddings\n", "endpoint")
 }
 
 // Two bad providers name the same one on every run.

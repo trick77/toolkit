@@ -26,7 +26,7 @@ func TestChatStream_EventsThenResult(t *testing.T) {
 		"data: [DONE]",
 	})
 
-	s, warnings, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+	s, warnings, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestChatStream_ToolCallFragments(t *testing.T) {
 		"data: [DONE]",
 	})
 
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), ChatRequest{
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), ChatRequest{
 		Model:    "glm-5.3-flash",
 		Messages: []Message{User("hi")},
 		Tools:    []Tool{{Name: "search"}},
@@ -167,7 +167,7 @@ func TestChatStream_EarlyCloseIsNotAnError(t *testing.T) {
 	// Held open after one frame: only the Close can end it.
 	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"x"}}]}`}, reply{pause: time.Hour})
 
-	c := streamClient(t, srv.URL, hangGuard)
+	c := streamClient(t, srv.URL)
 	s, _, err := c.ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
@@ -205,7 +205,7 @@ func TestChatStream_PreFlightFailuresReturnImmediately(t *testing.T) {
 			t.Error("a refused request was sent anyway")
 		}))
 		t.Cleanup(srv.Close)
-		s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), ChatRequest{
+		s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), ChatRequest{
 			Model:     "glm-5.3-flash",
 			Messages:  []Message{User("hi")},
 			Reasoning: ReasoningOff(),
@@ -221,7 +221,7 @@ func TestChatStream_PreFlightFailuresReturnImmediately(t *testing.T) {
 
 	t.Run("401 arrives as an error, not as an empty stream", func(t *testing.T) {
 		srv := jsonServer(t, http.StatusUnauthorized, `{"error":{"message":"bad key","code":"401"}}`)
-		s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+		s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 		if s != nil {
 			t.Error("a 401 returned a stream")
 		}
@@ -262,7 +262,7 @@ func TestChatStream_CollectDrainsToTheResult(t *testing.T) {
 		`data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}`,
 		"data: [DONE]",
 	})
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestChatStream_CollectReturnsTheErrorWithThePartialResult(t *testing.T) {
 	srv := sseServer(t, []string{
 		`data: {"choices":[{"delta":{"content":"partial"}}]}`,
 	})
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestChatStream_PricesAGatewayStreamFromTheUsageBody(t *testing.T) {
 		`data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"cost":0.0000123}}`,
 		"data: [DONE]",
 	})
-	c := clientOn(t, srv.URL, Config{Registry: registryFrom(t, gatewayStreamDoc), CallTimeout: 20 * time.Second})
+	c := clientOn(t, srv.URL, Config{Registry: registryFrom(t, gatewayStreamDoc), CallTimeout: hangGuard})
 	s, _, err := c.ChatStream(context.Background(), ChatRequest{Model: "m-via", Messages: []Message{User("hi")}})
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
@@ -356,7 +356,7 @@ func TestChatStream_AGatewayStreamWithoutTheFieldStaysUnpriced(t *testing.T) {
 				`data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10}}`,
 				"data: [DONE]",
 			}, opts...)
-			c := clientOn(t, srv.URL, Config{Registry: registryFrom(t, gatewayStreamDoc), CallTimeout: 20 * time.Second})
+			c := clientOn(t, srv.URL, Config{Registry: registryFrom(t, gatewayStreamDoc), CallTimeout: hangGuard})
 			s, _, err := c.ChatStream(context.Background(), ChatRequest{Model: "m-via", Messages: []Message{User("hi")}})
 			if err != nil {
 				t.Fatalf("ChatStream: %v", err)
@@ -384,7 +384,7 @@ func TestChatStream_EarlyCloseStillPricesReportedUsage(t *testing.T) {
 		`data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`,
 	}, reply{pause: time.Hour})
 
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestChatStream_EarlyCloseStillPricesReportedUsage(t *testing.T) {
 // WITH the warning, on Warnings(): the zero cost is never silent.
 func TestChatStream_EarlyCloseWithoutUsageWarnsUnpriced(t *testing.T) {
 	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"x"}}]}`}, reply{pause: time.Hour})
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -417,13 +417,7 @@ func TestChatStream_EarlyCloseWithoutUsageWarnsUnpriced(t *testing.T) {
 		t.Fatalf("no first event: %v", s.Err())
 	}
 	_ = s.Close()
-	var found bool
-	for _, w := range s.Warnings() {
-		if w.Feature == "cost" {
-			found = true
-		}
-	}
-	if !found {
+	if !hasWarning(s.Warnings(), "cost", "") {
 		t.Errorf("warnings = %v, want the Unpriced warning on a closed stream that reported no usage", s.Warnings())
 	}
 }
@@ -436,7 +430,7 @@ func TestChatStream_ErrorFrameKeepsThePartialResult(t *testing.T) {
 		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{}"}}]}}]}`,
 		`data: {"error":{"message":"upstream exploded","code":"1210"}}`,
 	})
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -462,7 +456,7 @@ func TestChatStream_ReturnedWarningsAreTheCallersOwn(t *testing.T) {
 	req.ToolChoice = ToolChoice{Mode: ToolChoiceAuto}
 	req.MaxTokens = ptr(1 << 20)
 	req.Reasoning, req.BestEffort = ReasoningOff(), true
-	s, warnings, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), req)
+	s, warnings, err := streamClient(t, srv.URL).ChatStream(context.Background(), req)
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}

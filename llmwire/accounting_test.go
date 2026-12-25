@@ -19,7 +19,7 @@ func TestChatStreamMessages_CutStreamIsNotPricedFromThePlaceholder(t *testing.T)
 		"cut":                 opusStream[:9],
 		"unreadable end lane": append(append([]string(nil), opusStream[:9]...), `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":109.5}}`, `data: {"type":"message_stop"}`),
 	} {
-		s, _, err := streamClient(t, sseServer(t, lines).URL, hangGuard).ChatStream(context.Background(), opusRequest(User("weather?")))
+		s, _, err := streamClient(t, sseServer(t, lines).URL).ChatStream(context.Background(), opusRequest(User("weather?")))
 		if err != nil {
 			t.Fatal(err)
 		}

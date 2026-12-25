@@ -500,7 +500,7 @@ var opusStream = []string{
 
 func TestChatStreamMessages_ToolCall(t *testing.T) {
 	srv := sseServer(t, opusStream)
-	c := streamClient(t, srv.URL, 5*time.Second)
+	c := streamClient(t, srv.URL)
 	s, _, err := c.ChatStream(context.Background(), opusRequest(User("weather?")))
 	if err != nil {
 		t.Fatal(err)
@@ -562,7 +562,7 @@ func TestChatStreamMessages_Failures(t *testing.T) {
 			`data: {"type":"message_stop"}`), func(err error) bool { return errors.Is(err, ErrSchemaEnforcement) }},
 	} {
 		srv := sseServer(t, tc.lines)
-		c := streamClient(t, srv.URL, 5*time.Second)
+		c := streamClient(t, srv.URL)
 		s, _, err := c.ChatStream(context.Background(), opusRequest(User("weather?")))
 		if err != nil {
 			t.Fatal(err)
@@ -903,23 +903,14 @@ func TestMessages_ConversationAndReplayEdges(t *testing.T) {
 		}
 	}
 	// A streamed block of a type this package does not spell cannot replay.
-	res, err := readMessagesFixture(t, []string{opusStream[0],
+	res, err := readMessagesBody(t, sseBody([]string{opusStream[0],
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s1","input":{}}}`,
 		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"a"}}`,
-		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`})
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`}))
+
 	if err != nil || res.Content != "a" || res.ResponseItems != nil {
 		t.Errorf("unknown streamed block: %+v %v", res, err)
 	}
-}
-
-func readMessagesFixture(t *testing.T, lines []string) (StreamResult, error) {
-	t.Helper()
-	_, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	guard := newStallGuard(cancel, time.Hour, stallHeaders)
-	defer guard.stop()
-	return readMessagesStream(strings.NewReader(strings.Join(lines, "\n\n")+"\n\n"), guard,
-		streamBounds{idle: time.Hour}, nil, Redact, time.Now, time.Now())
 }
 
 // The caller's header wins over the provider's whatever its case, and a

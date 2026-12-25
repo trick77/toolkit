@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -472,7 +473,7 @@ func envLimit[T int | float64 | time.Duration](name string, def T, parse func(st
 		return def
 	}
 	n, err := parse(v)
-	if err != nil || !(n > 0) { // NaN too
+	if err != nil || n <= 0 || math.IsNaN(float64(n)) {
 		panic(fmt.Sprintf("%s=%q is not a positive limit", name, v))
 	}
 	return n

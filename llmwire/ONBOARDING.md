@@ -373,7 +373,6 @@ left absent.
 | `registry_test.go` `TestDefault_MeasuredFactsMatchFindings` | one subtest per measured bit, naming the probe in the failure message |
 | `pricing_load_test.go` `TestDefault_ShippedRatesMatchTheVendorPages` | the four lanes in nano-USD |
 | `pricing_load_test.go` `TestDefault_EmbeddingDimensionsMatchTheVendor` | embeddings only |
-| `plan_test.go` `TestPlan_CapParamComesFromTheProfile` | the cap spelling |
 | `render_test.go` `TestRender_OutputCapUsesTheProfilesSpelling` | the cap spelling |
 | `eval_harness_test.go` `evalRates` | done in §1 |
 | `eval_probe_test.go` `TestProbe_ChatHonoursTheOutputCap` | done in §3 |

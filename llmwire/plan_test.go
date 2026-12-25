@@ -135,19 +135,13 @@ func TestPlan_InertSamplingWarnsAfterADemotedReasoningOff(t *testing.T) {
 		Model:       "always",
 		Messages:    []Message{User("hi")},
 		Reasoning:   ReasoningOff(),
-		Temperature: f64(0.2),
+		Temperature: ptr(0.2),
 		BestEffort:  true,
 	}, false)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	var sawInert bool
-	for _, w := range warnings {
-		if w.Feature == "temperature" {
-			sawInert = true
-		}
-	}
-	if !sawInert {
+	if !hasWarning(warnings, "temperature", "") {
 		t.Errorf("a demoted reasoning-off left the model thinking, so temperature is inert; "+
 			"warnings = %v", warnings)
 	}
@@ -176,13 +170,7 @@ func TestPlan_CapAboveTheModelLimitWarns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	var saw bool
-	for _, w := range warnings {
-		if w.Feature == "max_tokens" {
-			saw = true
-		}
-	}
-	if !saw {
+	if !hasWarning(warnings, "max_tokens", "") {
 		t.Errorf("no warning for a cap above the model's limit: %v", warnings)
 	}
 	// Still sent verbatim: rewriting it would hide the profile's limit behind a

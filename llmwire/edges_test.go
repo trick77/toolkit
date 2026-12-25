@@ -77,19 +77,15 @@ func TestReadStream_QuotedMarkerIsNotALostBlock(t *testing.T) {
 
 // A server tool's input is not the caller's call: tool call 0 is the tool_use.
 func TestReadMessagesStream_ServerToolInputIsNoCall(t *testing.T) {
-	_, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	guard := newStallGuard(cancel, time.Hour, stallHeaders)
-	defer guard.stop()
-	body := strings.Join([]string{opusStream[0],
+	body := sseBody([]string{opusStream[0],
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}}`,
 		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"x\"}"}}`,
 		`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"get_weather","input":{}}}`,
 		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"Bern\"}"}}`,
 		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`, `data: {"type":"message_stop"}`,
-	}, "\n\n") + "\n\n"
+	})
 	var events []streamEvent
-	if _, err := readMessagesStream(strings.NewReader(body), guard, streamBounds{idle: time.Hour},
+	if _, err := readMessagesStream(strings.NewReader(body), quietGuard(t), streamBounds{idle: time.Hour},
 		func(ev streamEvent) { events = append(events, ev) }, Redact, time.Now, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +176,11 @@ func TestReplay_UndecodableItemDropsTheItems(t *testing.T) {
 	if err != nil || m.ResponseItems != nil || len(m.ToolCalls) != 1 {
 		t.Errorf("messages: items %s, calls %v, err %v", m.ResponseItems, m.ToolCalls, err)
 	}
-	s, err := readMessagesFixture(t, []string{opusStream[0],
+	s, err := readMessagesBody(t, sseBody([]string{opusStream[0],
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":7}}`,
 		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"a"}}`,
-		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`})
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`}))
+
 	if err != nil || s.ResponseItems != nil || s.Content != "a" {
 		t.Errorf("messages stream: %+v, err %v", s, err)
 	}

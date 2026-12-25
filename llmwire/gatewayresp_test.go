@@ -140,13 +140,7 @@ func TestChat_KeySpendVariants(t *testing.T) {
 			case tc.want != nil && (got == nil || *got != *tc.want):
 				t.Errorf("key spend = %v, want %d", got, *tc.want)
 			}
-			var seen bool
-			for _, w := range warnings {
-				if w.Feature == "key_spend" {
-					seen = true
-				}
-			}
-			if seen != tc.warn {
+			if seen := hasWarning(warnings, "key_spend", ""); seen != tc.warn {
 				t.Errorf("key_spend warning = %v, want %v (warnings %v)", seen, tc.warn, warnings)
 			}
 			// The cost lane is untouched by the key spend header.
@@ -240,13 +234,7 @@ func TestChat_GatewayMarginIsFlagged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var seen bool
-			for _, w := range warnings {
-				if w.Feature == "gateway_cost" && strings.Contains(w.Details, "not the list rate") {
-					seen = true
-				}
-			}
-			if seen != tc.warn {
+			if seen := hasWarning(warnings, "gateway_cost", "not the list rate"); seen != tc.warn {
 				t.Errorf("margin warning = %v, want %v (warnings %v)", seen, tc.warn, warnings)
 			}
 			if resp.Usage.Cost.NanoUSD != 4_200_000 || resp.Usage.Cost.Provenance != Reported {

@@ -418,11 +418,7 @@ func TestChat_MiMoRecoversInlineCall(t *testing.T) {
 	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "generate_image" || resp.ToolCalls[0].Arguments != `{"prompt": "a fox"}` {
 		t.Fatalf("tool calls = %#v", resp.ToolCalls)
 	}
-	found := false
-	for _, w := range warnings {
-		found = found || w.Feature == "tool_calls"
-	}
-	if !found {
+	if !hasWarning(warnings, "tool_calls", "") {
 		t.Fatalf("warnings = %v, want the recovery named", warnings)
 	}
 }

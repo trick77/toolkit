@@ -149,11 +149,8 @@ profiles:
 		if _, err := FromEnv("mimo-v2.6-pro", Config{Logger: log, Lookup: mapLookup(gatewayEnv(gwHost, "mimo-v2.6-pro=proxy-mimo"))}); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"wire_model=proxy-mimo", "gateway=litellm", "provider=litellm", "base_url=https://gw.example/v1", "api_key=LLMWIRE_LITELLM_API_KEY"} {
-			if !strings.Contains(buf.String(), want) {
-				t.Errorf("missing %q in %s", want, buf.String())
-			}
-		}
+		wantAll(t, buf.String(), "wire_model=proxy-mimo", "gateway=litellm", "provider=litellm",
+			"base_url=https://gw.example/v1", "api_key=LLMWIRE_LITELLM_API_KEY")
 	})
 }
 

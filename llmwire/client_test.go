@@ -175,7 +175,7 @@ func TestRawStream_KeepaliveCommentsDoNotReArmTheIdleGuard(t *testing.T) {
 					fl.Flush()
 				}
 			}
-		}, Config{HeaderTimeout: 5 * time.Second, IdleTimeout: 80 * time.Millisecond, CallTimeout: 2 * time.Second})
+		}, Config{HeaderTimeout: hangGuard, IdleTimeout: 80 * time.Millisecond, CallTimeout: 2 * time.Second})
 		_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
 		if err == nil {
 			t.Fatal("expected the idle guard to fire despite the keepalives")
@@ -213,8 +213,8 @@ func TestRawStream_CallCapNamesItself(t *testing.T) {
 
 	c := New(Config{
 		BaseURL:       srv.URL,
-		HeaderTimeout: 5 * time.Second,
-		IdleTimeout:   5 * time.Second,
+		HeaderTimeout: hangGuard,
+		IdleTimeout:   hangGuard,
 		CallTimeout:   120 * time.Millisecond,
 	})
 	_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
