@@ -35,7 +35,8 @@ import (
 //     {type,id,call_id,name,arguments} (no `status`, `namespace`). That is the
 //     exact shape round two sent.
 //   - A readable summary of the reasoning comes only when asked for
-//     (ChatRequest.ShowReasoning → reasoning.summary "auto"). NOT measured.
+//     (ChatRequest.ShowReasoning → reasoning.summary "auto"). NOT measured
+//     on OpenAI. grok-4.7 sends one unasked (MEASURED 2026-12-25).
 //     Its parts are separate blocks of text with nothing between them on the
 //     wire, so they are joined with a blank line, streamed and assembled
 //     alike. The item replays with its summary as it came.

@@ -10,7 +10,7 @@ included, live in `profiles.yaml`.
 ```go
 // The host comes from the model's profile (profiles.yaml carries each
 // vendor's base URL); the key from LLMWIRE_<PROVIDER>_API_KEY, the provider
-// named by the profile (zai here; mimo, openai and anthropic for the others). An
+// named by the profile (zai here; mimo, openai, anthropic and xai for the others). An
 // application configures a key and nothing else; a LLMWIRE_<PROVIDER>_BASE_URL
 // beside a shipped host is refused as the old contract. New(Config{...}) is
 // there for a custom transport or an explicit URL.

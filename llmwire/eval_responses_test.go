@@ -18,7 +18,7 @@ import (
 
 // responsesModels are the profiles the per-model Responses probes run
 // against, one subtest each.
-var responsesModels = []string{"gpt-6.2-sol"}
+var responsesModels = []string{"gpt-6.2-sol", "grok-4.7"}
 
 func eachResponsesModel(t *testing.T, fn func(t *testing.T, model string)) {
 	t.Helper()
@@ -57,11 +57,19 @@ func responsesChat(t *testing.T, c *Client, model string, req ChatRequest) (*Cha
 	return resp, warnings, err
 }
 
-// openaiRaw posts a hand-built body to route on api.openai.com, metered, and
-// returns the 200 body or the APIError.
-func openaiRaw(t *testing.T, route, model string, b body) (json.RawMessage, *APIError) {
+// rawEndpoints is where a Responses model's raw probes go when it is not
+// OpenAI's.
+var rawEndpoints = map[string]endpoint{"grok-4.7": xaiEndpoint}
+
+// vendorRaw posts a hand-built body to route on the model's own host,
+// metered, and returns the 200 body or the APIError.
+func vendorRaw(t *testing.T, route, model string, b body) (json.RawMessage, *APIError) {
 	t.Helper()
-	c := openaiEndpoint.client(t)
+	ep, ok := rawEndpoints[model]
+	if !ok {
+		ep = openaiEndpoint
+	}
+	c := ep.client(t)
 	b["model"] = model
 	raw, err := json.Marshal(b)
 	if err != nil {
@@ -84,14 +92,14 @@ func openaiRaw(t *testing.T, route, model string, b body) (json.RawMessage, *API
 	return resp, nil
 }
 
-// responsesRaw is openaiRaw on /responses, stateless as the library sends it.
+// responsesRaw is vendorRaw on /responses, stateless as the library sends it.
 func responsesRaw(t *testing.T, model string, b body) (json.RawMessage, *APIError) {
 	t.Helper()
 	b["store"] = false
 	if _, ok := b["max_output_tokens"]; !ok {
 		b["max_output_tokens"] = 256
 	}
-	return openaiRaw(t, routeResponses, model, b)
+	return vendorRaw(t, routeResponses, model, b)
 }
 
 // rawSummary is the status, the reasoning count and the usage of a raw
@@ -156,8 +164,13 @@ func TestProbe_ResponsesOutputCap(t *testing.T) {
 		var w wireResponse
 		_ = json.Unmarshal(raw, &w)
 		status, _, usage := rawSummary(raw)
-		out := Tokens(parseUsage(w.Usage).Output.Total)
+		u := parseUsage(w.Usage)
+		out := Tokens(u.Output.Total)
 		t.Logf("FINDING max_output_tokens 16: status %s, output tokens %d, usage %s", status, out, usage)
+		// xAI holds the cap against the answer alone: reasoning rides on top.
+		if model == xaiModel {
+			out -= Tokens(u.Output.Reasoning)
+		}
 		if out > 16 {
 			t.Errorf("FINDING cap IGNORED: %d output tokens against 16", out)
 		}
@@ -424,7 +437,7 @@ func TestProbe_ResponsesCacheContainment(t *testing.T) {
 // profile speaks Responses either way.
 func TestProbe_ResponsesChatCompletionsTools(t *testing.T) {
 	eachResponsesModel(t, func(t *testing.T, model string) {
-		raw, apiErr := openaiRaw(t, routeChat, model, body{
+		raw, apiErr := vendorRaw(t, routeChat, model, body{
 			"messages":              []any{map[string]any{"role": "user", "content": "Call get_weather for Bern."}},
 			"tools":                 []any{map[string]any{"type": "function", "function": map[string]any{"name": "get_weather", "description": "Current weather for a city", "parameters": weatherTool.Parameters}}},
 			"reasoning_effort":      "low",

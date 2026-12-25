@@ -118,6 +118,9 @@ var evalRates = map[string]evalRate{
 	// No Microsoft page gives a rate. A bound, well over the 0.042 input that
 	// LiteLLM's table has for the 1.0 model; output is not billed.
 	"microsoft-decision-1.1": {0.25, 0.25},
+	// docs.grok.com models page 2026-12-25, the row from 200k prompt tokens
+	// up: 4.00 input, 12.00 output, against 2.00/6.00 below it.
+	"grok-4.7": {4.00, 12.00},
 }
 
 // meter accumulates spend across the whole run. Shared by every probe, because
@@ -284,6 +287,7 @@ var (
 	anthropicEndpoint = endpoint{"anthropic", "LLMWIRE_ANTHROPIC_BASE_URL", "LLMWIRE_ANTHROPIC_API_KEY"}
 	// openaiEndpoint is below plan too, for the Responses probes' raw bodies.
 	openaiEndpoint = endpoint{"openai", "LLMWIRE_OPENAI_BASE_URL", "LLMWIRE_OPENAI_API_KEY"}
+	xaiEndpoint    = endpoint{"xai", "LLMWIRE_XAI_BASE_URL", "LLMWIRE_XAI_API_KEY"}
 )
 
 // client builds a Client for an endpoint, or skips with a named reason.

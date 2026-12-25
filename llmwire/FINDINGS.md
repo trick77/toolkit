@@ -537,6 +537,66 @@ Latency: 1.1-1.6s to headers on every typed call.
 Not measured: vision, `limits`, a hard prompt's reasoning depth (no
 `overhead`), the 12-hour retention.
 
+### `grok-4.7`
+
+Measured on 2026-12-25 against `api.x.ai/v1` on the Responses protocol: the
+per-model Responses probes (`eval_responses_test.go`) and the `Xai*` probes
+(`eval_xai_test.go`). 35 calls, $0.25 on the meter.
+
+| bit | value | probe |
+|---|---|---|
+| `wire_api` | **responses**: the tool loop ran end to end, the second round replayed the first one's reasoning item, streamed and not | `ResponsesToolLoop` |
+| `max_tokens_param` | **`max_output_tokens`**: 16 → `incomplete` / `max_output_tokens` | `ResponsesOutputCap` |
+| the cap | **on the answer alone**: 54 output tokens under a cap of 16, 38 of them reasoning | `ResponsesOutputCap` |
+| `reasoning.enabled_by_default` | **true**: no knob, 204 reasoning tokens | `ResponsesEffortLadder` |
+| `reasoning.can_be_disabled` | **false**: `none` a 400 | `ResponsesEffortLadder` |
+| `reasoning.effort_values` | **low, medium, high, xhigh** accepted; so are `minimal` and `max`, documented nowhere | `ResponsesEffortLadder` |
+| `reasoning.default_effort` | **high**: echoed on the reply to a request with no knob | `ResponsesEffortLadder` |
+| `temperature` / `top_p` | **accepted** and echoed: 0.5, 2; 0.5. Defaults echoed: 0.7 and 0.95 | `ResponsesSampling`, `XaiUnmodelledParameters` |
+| `seed`, `presence_penalty`, `frequency_penalty` | **accepted**, a seed of 7, 0 and -1 alike | `XaiUnmodelledParameters` |
+| `tool_choice_values` | **auto, required, none** and the named function, each honoured | `ResponsesToolChoice` |
+| `supports_parallel` | **true**: two calls in one turn | `ResponsesToolChoice` |
+| `json_object` / `json_schema` / `strict_schema` | **true**, parsed | `ResponsesStructuredOutput` |
+| `vision` | **true**: a 64x64 red PNG as `input_image` answered "Red." | `XaiImageInput` |
+| usage containment | **cached INSIDE `input_tokens`, reasoning INSIDE `output_tokens`**, no write lane | `ResponsesCacheContainment` |
+| idle bound | longest gap **7.3s** at `high`, all of it thinking; first frame about 1s | `XaiStreamWhileThinking` |
+
+**The table prices a call to the tick.** `input_tokens` 7672 (`cached_tokens`
+7552), `output_tokens` 29: the endpoint's own `cost_in_usd_ticks` 41900000
+(1e-10 USD) is 120 at 2.00, 7552 at 0.50 and 29 at 6.00 per million, the
+figure `Usage.Cost` came to.
+
+**A thinking stream is nearly silent.** At `high` on a prompt that makes the
+model work: 471 reasoning tokens, 6 reasoning events, 12 content events, the
+first content after 7.7s; with a summary asked for, 672 tokens, 4 events, the
+first content after 10.3s. Summary deltas arrive whether asked for or not
+(the reply echoes `summary: "detailed"`), but they are a few lines, not the
+thinking. No `[DONE]`; completion is `response.completed`.
+
+**`reasoning.effort` shows no ladder on a one-word prompt**: minimal 30, low
+36, medium 63, high 58, xhigh 52, max 54 reasoning tokens. One draw per level
+decides nothing either way. The consumer this profile was written for
+measured a ladder on long prompts (low 1.8k, medium 2.8k, high 4.6k).
+
+**xAI prepends a system prompt.** "Reply with the single word: ok" reported
+1258 input tokens, 1152 of them cached on every call.
+
+**Errors are `{"code":…,"error":"text"}`.** The text sits where the OpenAI
+wrapper's object would, so the parser kept the code and lost the message
+until it learned the shape. A refused key is **400 `invalid-argument`**,
+"Incorrect API key provided. You can obtain an API key from
+https://console.x.ai.", not a 401; an unknown model is 404 `not-found`, and
+its text names the caller's team id.
+
+**Chat Completions answers differently**, measured the same day before the
+profile moved off the deprecated route, 44 calls: reasoning sits BESIDE
+`completion_tokens` there and bills as output (1283 prompt, 1 completion, 420
+reasoning, total 1704), no usage arrives without `stream_options`, `stop`,
+`presence_penalty`, `frequency_penalty` and a seed below 1 are each a 400.
+Nothing in the library reads that shape.
+
+Not measured: `limits`, the long-context tier.
+
 ### `gpt-6-luna` (decisions)
 
 Measured on 2026-12-18 against `api.openai.com/v1` directly, on `/decisions`
@@ -587,6 +647,9 @@ tier (guide and pricing page), the route behind a gateway.
 | `reasoning_effort` is a Responses-API parameter | vendor documentation, all MiMo models | **accepted on chat/completions with an enforced set**; `xhigh` is a 400 |
 | `gpt-6.2-sol` supports Chat Completions, function calling listed without restriction | OpenAI model page, 2026-11-20 | **tools refused there beside any effort**, and this model has no effort that lifts it |
 | set `reasoning_effort` to `'none'` to use tools on chat | the `gpt-6.2-sol` 400's own message | **`none` is a 400** on this model |
+| reasoning counts against the output cap on `grok-4.7` | a consumer's note, 2026-11-22 | **it does not**: the cap is on the answer |
+| `reasoning_effort` on `grok-4.7` is low / medium / high / xhigh | xAI reasoning guide | **`minimal` and `max` accepted too** |
+| a refused xAI key is a 401 | convention | **400 `invalid-argument`** |
 
 Two further notes on error handling, both of which changed the code:
 
@@ -666,6 +729,10 @@ slowest. Each ran alone under `LLMWIRE_EVAL_MAX_CALLS=30`, a raised
 
 ## Still open
 
+- **`grok-4.7`: a refused key, an error inside a stream, the vendor's own cost.** A refused key is a 400 under the
+  code every bad parameter gets, so `ErrAuth` never matches and nothing but the message tells them apart. What a
+  failure inside a 200 stream looks like was not seen. `cost_in_usd_ticks` rides in `Usage.Raw` unread: pricing is
+  from the table. `limits`, the 200k tier and what `minimal` and `max` do are the doc's or unknown.
 - **`microsoft-decision-1.1` through LiteLLM's `/decisions`: everything.** First to settle: the labels of a score's
   levels in the reply, which have to match the request's, the cached tokens in `usage`, the limits.
 - **`gpt-6-luna` on `/decisions`: a refusal, the limits.** No probe provoked a refused question; the shape read is the
