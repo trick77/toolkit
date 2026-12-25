@@ -265,7 +265,6 @@ the alternative. Guessing is not.
 | embeddings over-length, batch order | an input past the per-input ceiling; a batch of 3 | rejected not truncated; `data[].index` order (`embed.go`, "WHAT IS DELIBERATELY NOT CHECKED") | |
 | `cost.cache_write` | the containment probe's FIRST (cold) call: `cache_write_tokens` inside or beside the prompt total | the published write rate; no write premium ("-", no column, "Limited-time Free") → equal to `input`. Never 0 unless writes are provably free: the lane is priced INSTEAD of input | most vendors report no write lane at all |
 | `cost.tiers` | a prompt past the documented tier threshold, compare the LiteLLM/vendor-reported cost | only with a vendor doc naming the threshold; `min_input_tokens` unique and positive, `multiplier_permille` >= 1000 | |
-| `cost.windows`, `cost.outside_windows_permille` | nothing ships attached; both vendors document off-peak as a coefficient on CREDIT burn, not the USD lane (`pricing.go` `Windows` comment, FINDINGS "Still open") | attach only after a measurement shows the USD invoice moving; `zone` IANA, `from`/`to` `HH:MM` no midnight wrap, `days` Mon..Sun, no overlap | |
 
 Probe-writing rules (`eval_probe_test.go` head comment and the harness):
 
@@ -368,7 +367,7 @@ left absent.
 | test | what to add |
 |---|---|
 | `registry_test.go` `TestDefault_MeasuredFactsMatchFindings` | one subtest per measured bit, naming the probe in the failure message |
-| `pricing_load_test.go` `TestDefault_ShippedRatesMatchTheVendorPages` | the four lanes in nano-USD, and the no-window assertion |
+| `pricing_load_test.go` `TestDefault_ShippedRatesMatchTheVendorPages` | the four lanes in nano-USD |
 | `pricing_load_test.go` `TestDefault_EmbeddingDimensionsMatchTheVendor` | embeddings only |
 | `plan_test.go` `TestPlan_CapParamComesFromTheProfile` | the cap spelling |
 | `render_test.go` `TestRender_OutputCapUsesTheProfilesSpelling` | the cap spelling |

@@ -220,13 +220,10 @@ profiles:
     # (9208 prompt / 0 cached, then 9208 / 9152 on the identical prompt), on
     # prompt_tokens_details.cached_tokens. The full-rate lane is the difference.
     #
-    # NO WINDOW IS ATTACHED, deliberately. Z.ai documents a Mon-Fri 14:00-18:00
-    # Asia/Singapore peak with everything else, weekends included, at 0.5x — but
-    # documents it as a COEFFICIENT ON CREDIT BURN, and whether it touches the
-    # USD lane is unverified (FINDINGS.md, "Still open"). Attaching 0.5x would
-    # halve reported spend on the only priced chat model here, and a halved
-    # figure silently doubles what a fail-closed budget cap permits. Assumption
-    # until measured: the USD lane bills at list around the clock.
+    # Off-peak is NOT priced in. Z.ai documents 0.5x outside a Mon-Fri
+    # 14:00-18:00 Asia/Singapore peak, but as a COEFFICIENT ON CREDIT BURN;
+    # whether it touches the USD lane is unverified (FINDINGS.md, "Still
+    # open"). A halved figure would double what a budget cap permits.
     cost:
       input: 0.15
       cache_read: 0.03
@@ -446,7 +443,7 @@ profiles:
     #
     # Not attached, deliberately: the page also advertises a 50% Batch API
     # discount for this model. Batch is a different route with its own latency
-    # contract, not a window on this one.
+    # contract.
     cost:
       input: 0.435
       cache_read: 0.0036
@@ -617,7 +614,7 @@ profiles:
     # Same page, same table, same caveats as mimo-v2.6-pro above: list USD rate
     # rather than the credit invoice this route bills, no models.dev entry to
     # cross-check against, cache_write equal to input, and the 50% Batch API
-    # discount deliberately not modelled as a window. Rates equal mimo-v2.5's
+    # discount deliberately not modelled. Rates equal mimo-v2.5's
     # exactly.
     cost:
       input: 0.14

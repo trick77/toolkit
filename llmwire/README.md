@@ -87,9 +87,7 @@ on the request demotes the first tier to the third for a single call.
 
 **Reports what a call cost.** Usage is captured with its cache and reasoning lanes
 broken out, and priced per call with the model that actually ran, in integer
-nano-USD. The rate is a function, not a constant: it varies by request size
-(long-context surcharges) and by wall-clock time (off-peak windows, evaluated in
-the provider's own timezone). Figures are always the vendor's published
+nano-USD, long-context surcharges included. Figures are always the vendor's published
 pay-as-you-go rate — a comparable equivalent, **not an invoice**, since a call
 routed over a subscription host is billed in plan credits nobody can compare
 across models. Behind a gateway the cost is what the proxy reports, on

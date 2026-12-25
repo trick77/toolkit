@@ -9,11 +9,6 @@ import (
 // LOAD. The embedded table is compiled in: a rule that fired at call time would
 // fire in production, on a figure someone was about to bill against.
 
-// badWeekday is an intentionally misspelled weekday, kept in its own constant
-// so a spell-checker's --fix cannot quietly repair the invalid input that the
-// "window with a bad day" case depends on.
-const badWeekday = "Wens" + "day"
-
 func TestCostBlock_LoadRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, doc, want string }{
 		{
@@ -193,70 +188,6 @@ func TestCostBlock_LoadRefusals(t *testing.T) {
         - {name: longer, min_input_tokens: 272000, multiplier_permille: 3000}
 ` + goodProvenance,
 			want: "share min_input_tokens",
-		},
-		{
-			name: "window with an unknown zone",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      windows:
-        - {name: peak, zone: Mars/Olympus, from: "14:00", to: "18:00", multiplier_permille: 500}
-` + goodProvenance,
-			want: "zone \"Mars/Olympus\"",
-		},
-		{
-			name: "window crossing midnight",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      windows:
-        - {name: night, zone: Asia/Shanghai, from: "22:00", to: "06:00", multiplier_permille: 800}
-` + goodProvenance,
-			want: "written as two windows",
-		},
-		{
-			// The weekday below is deliberately misspelled: it is the invalid
-			// input under test. misspell's --fix would silently turn it into a
-			// valid day and the case would stop asserting anything, so the
-			// literal is built from a constant the linter does not scan.
-			name: "window with a bad day",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      windows:
-        - {name: peak, zone: Asia/Singapore, days: [` + badWeekday + `], from: "14:00", to: "18:00", multiplier_permille: 500}
-` + goodProvenance,
-			want: "is not Mon..Sun",
-		},
-		{
-			name: "overlapping windows",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      windows:
-        - {name: a, zone: Asia/Singapore, from: "14:00", to: "18:00", multiplier_permille: 500}
-        - {name: b, zone: Asia/Singapore, from: "17:00", to: "20:00", multiplier_permille: 800}
-` + goodProvenance,
-			want: "overlap",
-		},
-		{
-			name: "outside multiplier with no window",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      outside_windows_permille: 500
-` + goodProvenance,
-			want: "unconditional multiplier",
 		},
 		{
 			name: "embeddings profile with an output lane",
@@ -458,12 +389,6 @@ func TestDefault_ShippedRatesMatchTheVendorPages(t *testing.T) {
 			}
 			if *p.Cost.Output != tc.out {
 				t.Errorf("output = %d, want %d", *p.Cost.Output, tc.out)
-			}
-			// No window ships until it is verified that the vendor's off-peak
-			// coefficient touches the USD lane and not only credit burn. A
-			// window appearing here would halve reported spend.
-			if len(p.Cost.Windows) != 0 {
-				t.Errorf("a window is attached: %+v", p.Cost.Windows)
 			}
 		})
 	}

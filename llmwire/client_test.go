@@ -549,9 +549,6 @@ func TestNew_AppliesDefaults(t *testing.T) {
 	}
 }
 
-// The clock is injectable because cost depends on wall-clock time on endpoints
-// with off-peak pricing, and a test that only passes during a particular local
-// window is worse than no test.
 func TestNew_ClockIsInjectable(t *testing.T) {
 	fixed := time.Date(2026, 9, 12, 15, 0, 0, 0, time.UTC)
 	c := New(Config{BaseURL: "https://example.test", Now: func() time.Time { return fixed }})
