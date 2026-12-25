@@ -229,6 +229,46 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 		}
 	})
 
+	t.Run("grok-4.7 as the xAI probes read it", func(t *testing.T) {
+		p := mustLookup(t, reg, "grok-4.7")
+		if p.Verified != VerifiedMeasured || p.WireAPI != WireResponses {
+			t.Errorf("verified %q wire_api %q; probed on Responses, xAI deprecates Chat Completions",
+				p.Verified, p.WireAPI)
+		}
+		if p.MaxTokensParam != ParamMaxOutputTokens {
+			t.Errorf("ResponsesOutputCap: max_tokens_param = %q", p.MaxTokensParam)
+		}
+		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault || p.Reasoning.DefaultEffort != "high" {
+			t.Error("ResponsesEffortLadder: none is a 400, no knob thought 204 tokens and echoed effort high")
+		}
+		if got := strings.Join(p.Reasoning.EffortValues, ","); got != "low,medium,high,xhigh" {
+			t.Errorf("ResponsesEffortLadder: effort_values = %s; the documented four, minimal and max "+
+				"are accepted with no effect shown", got)
+		}
+		for level, n := range p.Reasoning.Overhead {
+			if n != 0 {
+				t.Errorf("ResponsesOutputCap: overhead %s = %d; the cap is on the answer alone", level, n)
+			}
+		}
+		if len(p.Reasoning.Overhead) != len(p.Reasoning.EffortValues) {
+			t.Errorf("overhead covers %d of %d levels; an absent one falls back to the default allowance",
+				len(p.Reasoning.Overhead), len(p.Reasoning.EffortValues))
+		}
+		if !p.Temperature.Supported || !p.TopP.Supported {
+			t.Error("ResponsesSampling: temperature 0.5 and top_p 0.5 accepted and echoed")
+		}
+		if !p.Tools.SupportsForcedChoice || !p.Tools.SupportsParallel ||
+			strings.Join(p.Tools.ToolChoiceValues, ",") != "auto,required,none" {
+			t.Errorf("ResponsesToolChoice: required, the named function, none and two calls in one turn all honoured: %+v", p.Tools)
+		}
+		if !p.Output.JSONObject || !p.Output.JSONSchema || !p.Output.StrictSchema {
+			t.Error("ResponsesStructuredOutput: json_schema strict and json_object both parsed")
+		}
+		if !p.Vision {
+			t.Error("XaiImageInput: a 64x64 PNG was accepted and answered")
+		}
+	})
+
 	t.Run("gpt-6.2-sol as the Responses probes read it", func(t *testing.T) {
 		p := mustLookup(t, reg, "gpt-6.2-sol")
 		if p.Verified != VerifiedMeasured || p.WireAPI != WireResponses {

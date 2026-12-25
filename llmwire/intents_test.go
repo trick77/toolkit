@@ -183,6 +183,9 @@ func TestReasoningIntents_ShippedProfiles(t *testing.T) {
 		// Always thinks: the floor is low.
 		{"claude-opus-5-5", "low", "medium", "high"},
 		{"claude-fable-5-2", "low", "medium", "high"},
+		// none measured refused: the floor is low. Deep sits above the
+		// default (high), never below it.
+		{"grok-4.7", "low", "medium", "xhigh"},
 	} {
 		for intent, want := range map[string]string{"minimal": tc.minimal, "balanced": tc.balanced, "deep": tc.deep} {
 			r := ReasoningMinimal()
@@ -337,6 +340,19 @@ func TestReasoningSent_OnChatAndStream(t *testing.T) {
 }
 
 // --- answer budget ---------------------------------------------------------
+
+// grok-4.7 holds the cap against the answer alone (measured), so an answer
+// budget goes out as it is: an allowance on top would lengthen the answer.
+func TestMaxAnswerTokens_GrokSendsTheAnswerBudgetItself(t *testing.T) {
+	c := testClient(t, Default())
+	for _, r := range []ReasoningRequest{nil, ReasoningMinimal(), ReasoningBalanced(), ReasoningDeep()} {
+		pl := mustPlan(t, c, ChatRequest{Model: "grok-4.7", Messages: []Message{User("hi")}, Reasoning: r,
+			MaxAnswerTokens: ptr(64)}, false)
+		if pl.req.MaxTokens == nil || *pl.req.MaxTokens != 64 {
+			t.Errorf("reasoning %v: cap = %v, want 64", r, pl.req.MaxTokens)
+		}
+	}
+}
 
 func TestMaxAnswerTokens_AddsTheResolvedOverhead(t *testing.T) {
 	c := intentsClient(t)

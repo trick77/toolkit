@@ -52,6 +52,10 @@ providers:
     api_key_header: x-api-key
     headers:
       anthropic-version: "2026-10-21"
+  # xAI's API (Grok). docs.x.ai redirects to docs.grok.com; the API host is
+  # still api.x.ai. Bearer key, prefix xai-.
+  xai:
+    base_url: https://api.x.ai/v1
   # A self-hosted gateway has no public host: LLMWIRE_LITELLM_BASE_URL is
   # required.
   litellm: {}
@@ -1320,6 +1324,143 @@ profiles:
       reported and priced at the 30-minute rate. Calls took 1.1-1.6s to
       headers on 2026-11-20; streams are native. The model page lists no
       dated snapshot. responses.go head comment.
+
+  # ---------------------------------------------------------------------------
+  # xAI grok-4.7 on the Responses protocol. Sources: docs.grok.com (models
+  # page, reasoning guide, the API reference), read 2026-12-25. MEASURED
+  # 2026-12-25 on api.x.ai (eval_xai_test.go and the per-model probes in
+  # eval_responses_test.go, FINDINGS.md).
+  #
+  # Not Chat Completions: xAI calls that route deprecated ("New integrations
+  # should use Responses."). It answers differently in places (FINDINGS.md), so
+  # nothing here was carried over from it.
+  # ---------------------------------------------------------------------------
+  - id: grok-4.7
+    display_name: Grok 4.7
+    endpoint: chat
+    wire_api: responses
+    wire_model_id: grok-4.7
+    provider: xai
+    verified: measured
+
+    # MEASURED, ResponsesOutputCap: max_output_tokens 16 ended as status
+    # incomplete / max_output_tokens. The cap is on the ANSWER alone: 54 output
+    # tokens came back, 38 of them reasoning, 16 the answer. A consumer's
+    # earlier note that reasoning counts against it no longer holds.
+    max_tokens_param: max_output_tokens
+
+    reasoning:
+      supported: true
+      # MEASURED: a request with no knob reported 204 reasoning tokens.
+      enabled_by_default: true
+      # MEASURED: reasoning.effort "none" is a 400, code "invalid-argument",
+      # "This model does not support `reasoning_effort` value `none`."
+      can_be_disabled: false
+      control: effort
+      # The documented set (reasoning guide: "low" / "medium" / "high"
+      # (default) / "xhigh"). MEASURED: all four accepted, an unknown word is a
+      # 400. "minimal" and "max" are accepted too and documented nowhere; on a
+      # one-word prompt the levels thought minimal 30, low 36, medium 63,
+      # high 58, xhigh 52, max 54 tokens, so neither is shown to be a level of
+      # its own. Left out: ReasoningMinimal would otherwise resolve to an
+      # undocumented word.
+      effort_values: [low, medium, high, xhigh]
+      # MEASURED: the reply to a request with no knob echoes
+      # reasoning {"effort":"high","summary":"detailed"}.
+      default_effort: high
+      # NOT measured, a choice: one below the default.
+      balanced: medium
+      # NOT measured, a choice: the documented top, one above the default, so
+      # asking for depth never thinks less than asking for nothing.
+      deep: xhigh
+      # MEASURED, ResponsesOutputCap: the cap is held against the answer
+      # alone, so reasoning needs no allowance. Any figure above 0 would be
+      # handed to the answer.
+      overhead: {low: 0, medium: 0, high: 0, xhigh: 0}
+
+    # MEASURED: temperature 0.5 and 2, top_p 0.5 accepted and echoed. With
+    # neither sent the reply echoes temperature 0.7, top_p 0.95.
+    temperature:
+      supported: true
+    top_p:
+      supported: true
+
+    # MEASURED, each with a prompt that never asked for the tool where that
+    # matters: "Say hello." under required and under the named function both
+    # returned a get_weather call; none returned prose although the prompt
+    # demanded the tool; two tools in one turn returned two calls. The tool
+    # loop ran end to end: the second round replayed the first one's
+    # reasoning item and was accepted, streamed and not.
+    tools:
+      supported: true
+      format: native
+      tool_choice_values: [auto, required, none]
+      supports_forced_choice: true
+      supports_parallel: true
+
+    # MEASURED: text.format json_schema strict and json_object both accepted,
+    # the reply parsed.
+    output:
+      json_object: true
+      json_schema: true
+      strict_schema: true
+
+    # MEASURED, XaiStreamWhileThinking: usage rides on response.completed, no
+    # [DONE]. First frame after about 1s. Reasoning summary deltas arrive
+    # whether a summary was asked for or not, but only a handful (4-6 events
+    # for 470-670 reasoning tokens): the longest gap between frames was 7.3s
+    # at high, all of it thinking. An idle bound has to sit well above that.
+    streaming:
+      supported: true
+      needs_include_usage: false
+      accepts_stream_options: false
+
+    # NOT measured, models page: 500k context. The reference gives no model
+    # maximum for output, only "Defaults to 128,000 when unset."
+    limits:
+      context: 500000
+      max_output: 128000
+
+    # MEASURED: a 64x64 red PNG as an input_image data URL answered "Red.".
+    vision: true
+
+    # Models page 2026-12-25: 2.00 input, 0.50 cached input, 6.00 output;
+    # from 200k prompt tokens 4.00 / 1.00 / 12.00, "billed at the higher rate
+    # for all tokens in the request". The caching guide says "exceed" where
+    # the table says "≥ 200k": the table's reading is the dearer one and
+    # stands. No cache-write price is published, so a written token bills as
+    # input.
+    #
+    # MEASURED, ResponsesCacheContainment: cached_tokens INSIDE input_tokens
+    # (7672 on both calls, 7552 of them cached on the second), no write lane
+    # reported. reasoning_tokens INSIDE output_tokens. The endpoint's own
+    # cost_in_usd_ticks, 41900000 at 1e-10 USD, is to the tick 120 uncached at
+    # 2.00, 7552 cached at 0.50 and 29 output at 6.00.
+    cost:
+      input: 2.00
+      cache_read: 0.50
+      cache_write: 2.00
+      output: 6.00
+      tiers:
+        - name: long-context
+          min_input_tokens: 200000
+          multiplier_permille: 2000
+          output_multiplier_permille: 2000
+      source_url: https://docs.grok.com/developers/models
+      verified_on: 2026-12-25
+
+    notes: >-
+      Always thinks and cannot be told not to. While it thinks the stream is
+      nearly silent (a few summary deltas, gaps of 7s measured at high), so an
+      idle bound tuned to a chatty stream cuts a healthy call. xAI prepends
+      its own system prompt: a one-line question reported 1258 input tokens,
+      1152 of them cached. A seed goes through ExtraBody and any integer is
+      accepted; presence_penalty and frequency_penalty are accepted too. A
+      refused key is a 400 with code "invalid-argument", not a 401: ErrAuth
+      never matches on this provider, and the code cannot tell a bad key from
+      a bad parameter. Errors arrive as {"code":…,"error":"text"}; the 404 for
+      a model the account cannot use names the account's team id, so the
+      message is not for an end user. The answer cap does not count reasoning.
 
   # ---------------------------------------------------------------------------
   # Anthropic, its own API (provider anthropic, wire_api messages). Sources:

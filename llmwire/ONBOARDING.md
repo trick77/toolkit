@@ -62,8 +62,8 @@ truth, comment standard) and the head comment of `profiles.yaml`.
   URL variable is set beside it. A missing key skips that provider's probes
   with a named reason; it never falls back.
 - **New key prefix?** ship's secret scan (`secretRe` in ship's
-  `internal/check/secrets.go`) and `Redact` by shape (`errors.go`, the
-  `sk-`/`tp-` run) only know `sk-`/`tp-`. A key with another prefix is invisible
+  `internal/check/secrets.go`) knows `sk-`/`tp-`, `Redact` by shape
+  (`errors.go`) those and `xai-`. A key with another prefix is invisible
   to the scan and to redaction: extend both, with a test, before the first probe
   logs anything.
 - **User-Agent.** A host sold as one client's backend may refuse a neutral UA
