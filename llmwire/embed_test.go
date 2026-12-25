@@ -5,56 +5,81 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// embedServer answers each batch with one vector per input, echoing the requested
-// order back in whatever sequence the caller of newBody chooses.
+// embedRow is one vector of an embeddings reply.
+type embedRow struct {
+	Index     int       `json:"index"`
+	Embedding []float32 `json:"embedding"`
+}
+
+// embedRows is one vector per input, each encoding its own index, so a
+// misplaced row is detectable.
+func embedRows(n int) []embedRow {
+	rows := make([]embedRow, n)
+	for i := range rows {
+		rows[i] = embedRow{Index: i, Embedding: []float32{float32(i)}}
+	}
+	return rows
+}
+
+// embedReply is a reply carrying rows, with no usage if tokens is negative.
+func embedReply(rows []embedRow, tokens int) map[string]any {
+	reply := map[string]any{"model": "text-embedding-3-small", "data": rows}
+	if tokens >= 0 {
+		reply["usage"] = map[string]any{"prompt_tokens": tokens}
+	}
+	return reply
+}
+
+// embedStub answers each batch with the status and body answer returns for it,
+// a string as it is, anything else as JSON. call counts from 1, n is the
+// batch's number of inputs.
+func embedStub(t *testing.T, answer func(call, n int) (status int, body any)) *testServer {
+	t.Helper()
+	var srv *testServer
+	srv = serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		var req struct {
+			Input []string `json:"input"`
+		}
+		if err := json.Unmarshal(srv.lastBody(), &req); err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		status, body := answer(len(srv.requests()), len(req.Input))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if s, ok := body.(string); ok {
+			_, _ = w.Write([]byte(s))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	})
+	return srv
+}
+
+// embedServer answers each batch with one vector per input, last first if
+// reorder is set, and records the batch sizes.
 func embedServer(t *testing.T, reorder bool) (*httptest.Server, *[]int) {
 	t.Helper()
 	var batchSizes []int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input      []string `json:"input"`
-			Dimensions *int     `json:"dimensions"`
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			t.Errorf("request body: %v", err)
-		}
-		batchSizes = append(batchSizes, len(req.Input))
-
-		type row struct {
-			Index     int       `json:"index"`
-			Embedding []float32 `json:"embedding"`
-		}
-		rows := make([]row, 0, len(req.Input))
-		for i := range req.Input {
-			// The vector encodes its own index, so a misplaced row is detectable.
-			rows = append(rows, row{Index: i, Embedding: []float32{float32(i)}})
-		}
+	srv := embedStub(t, func(_, n int) (int, any) {
+		batchSizes = append(batchSizes, n)
+		rows := embedRows(n)
 		if reorder {
 			// The spec does not promise ordered data. Reversing it here is what
 			// catches a reader that trusts the order.
-			for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
-				rows[i], rows[j] = rows[j], rows[i]
-			}
+			slices.Reverse(rows)
 		}
-		resp := map[string]any{
-			"model": "text-embedding-3-small",
-			"data":  rows,
-			"usage": map[string]any{"prompt_tokens": len(req.Input)},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &batchSizes
+		return http.StatusOK, embedReply(rows, n)
+	})
+	return srv.Server, &batchSizes
 }
 
 func inputs(n int) []string {
@@ -191,71 +216,24 @@ func TestEmbed_MalformedBatchesAreRefused(t *testing.T) {
 	}
 }
 
-// A batch failing part-way through returns nothing. A half-filled slice is worse
-// than none: the caller cannot tell which rows are real, and a zero vector looks
-// like a valid one.
-func TestEmbed_NoPartialResults(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 2 {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":{"message":"boom","code":"500"}}`))
-			return
+// The batches that succeeded before one failed were paid for. No vectors come
+// back, since the caller could not tell a missing row from a real one, but
+// their tokens and cost still reach Stats, as a cut stream's do.
+func TestEmbed_FailedCallStillAccountsThePaidBatches(t *testing.T) {
+	srv := embedStub(t, func(call, n int) (int, any) {
+		if call == 3 {
+			return http.StatusInternalServerError, `{"error":{"message":"boom","code":"500"}}`
 		}
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.Unmarshal(raw, &req)
-		rows := make([]map[string]any, 0, len(req.Input))
-		for i := range req.Input {
-			rows = append(rows, map[string]any{"index": i, "embedding": []float32{1}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "data": rows})
-	}))
-	t.Cleanup(srv.Close)
-
-	resp, _, err := clientOn(t, srv.URL).Embed(context.Background(), EmbedRequest{
-		Model:  "text-embedding-3-small",
-		Inputs: inputs(100),
+		return http.StatusOK, embedReply(embedRows(n), 1000*n)
 	})
+
+	c := clientOn(t, srv.URL)
+	resp, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(130)})
 	if err == nil {
 		t.Fatal("expected the failing batch to fail the call")
 	}
 	if resp != nil {
-		t.Fatal("a failed call returned vectors")
-	}
-}
-
-// The batches that succeeded before one failed were paid for. No vectors come
-// back, but their tokens and cost still reach Stats, as a cut stream's do.
-func TestEmbed_FailedCallStillAccountsThePaidBatches(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 3 {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":{"message":"boom","code":"500"}}`))
-			return
-		}
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.Unmarshal(raw, &req)
-		rows := make([]map[string]any, 0, len(req.Input))
-		for i := range req.Input {
-			rows = append(rows, map[string]any{"index": i, "embedding": []float32{1}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "data": rows,
-			"usage": map[string]any{"prompt_tokens": 1000 * len(req.Input)}})
-	}))
-	t.Cleanup(srv.Close)
-
-	c := clientOn(t, srv.URL)
-	if _, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(130)}); err == nil {
-		t.Fatal("expected the failing batch to fail the call")
+		t.Error("a failed call returned vectors")
 	}
 	m := c.Stats().Models["text-embedding-3-small"]
 	if m.Errors != 1 || m.InputTokens != 128000 {
@@ -310,19 +288,7 @@ func TestEmbed_CarriesTheGatewayBlock(t *testing.T) {
 
 // A model that cannot be priced says so once per call, not once per batch.
 func TestEmbed_PricingWarningOncePerCall(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.Unmarshal(raw, &req)
-		rows := make([]map[string]any, 0, len(req.Input))
-		for i := range req.Input {
-			rows = append(rows, map[string]any{"index": i, "embedding": []float32{1}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "data": rows})
-	}))
-	t.Cleanup(srv.Close)
+	srv := embedStub(t, func(_, n int) (int, any) { return http.StatusOK, embedReply(embedRows(n), -1) })
 
 	_, warnings, err := clientOn(t, srv.URL).Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(130)})
 	if err != nil {
@@ -336,55 +302,32 @@ func TestEmbed_PricingWarningOncePerCall(t *testing.T) {
 // CallTimeout bounds the whole Embed call, not each batch: three batches that
 // each fit the cap but together outrun it end in ErrCallCap.
 func TestEmbed_CallTimeoutBoundsTheWholeCall(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input []string `json:"input"`
+	inner, _ := embedServer(t, false)
+	synctest.Test(t, func(t *testing.T) {
+		c := bubbleClient(t, func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(20 * time.Second)
+			inner.Config.Handler.ServeHTTP(w, r)
+		}, Config{CallTimeout: 45 * time.Second})
+		_, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(130)})
+		if !errors.Is(err, ErrCallCap) {
+			t.Fatalf("err = %v, want ErrCallCap", err)
 		}
-		_ = json.Unmarshal(raw, &req)
-		rows := make([]map[string]any, 0, len(req.Input))
-		for i := range req.Input {
-			rows = append(rows, map[string]any{"index": i, "embedding": []float32{1}})
+		if m := c.Stats().Models["text-embedding-3-small"]; m.Errors != 1 {
+			t.Errorf("errors = %d, want the call logged as failed", m.Errors)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "data": rows})
-	}))
-	t.Cleanup(srv.Close)
-
-	c := New(Config{BaseURL: srv.URL, CallTimeout: 450 * time.Millisecond})
-	_, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(130)})
-	if !errors.Is(err, ErrCallCap) {
-		t.Fatalf("err = %v, want ErrCallCap", err)
-	}
-	if m := c.Stats().Models["text-embedding-3-small"]; m.Errors != 1 {
-		t.Errorf("errors = %d, want the call logged as failed", m.Errors)
-	}
+	})
 }
 
 // A batch that answered 2xx but did not decode was likely billed with nothing to
 // read, so the sum of the batches before it is no longer a total: unknown, not
 // understated.
 func TestEmbed_UndecodableBatchMakesTheTotalUnknown(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 3 {
-			_, _ = w.Write([]byte(`not json`))
-			return
+	srv := embedStub(t, func(call, n int) (int, any) {
+		if call == 3 {
+			return http.StatusOK, `not json`
 		}
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.Unmarshal(raw, &req)
-		rows := make([]map[string]any, 0, len(req.Input))
-		for i := range req.Input {
-			rows = append(rows, map[string]any{"index": i, "embedding": []float32{1}})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "data": rows,
-			"usage": map[string]any{"prompt_tokens": len(req.Input)}})
-	}))
-	t.Cleanup(srv.Close)
+		return http.StatusOK, embedReply(embedRows(n), n)
+	})
 
 	c := clientOn(t, srv.URL)
 	if _, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(130)}); err == nil {
@@ -399,28 +342,15 @@ func TestEmbed_UndecodableBatchMakesTheTotalUnknown(t *testing.T) {
 // Usage is summed only while every batch reported it: a partial sum understates and
 // is indistinguishable from a real total.
 func TestEmbed_PartialUsageIsNotSummed(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		raw, _ := io.ReadAll(r.Body)
-		var req struct {
-			Input []string `json:"input"`
-		}
-		_ = json.Unmarshal(raw, &req)
-		rows := make([]map[string]any, 0, len(req.Input))
-		for i := range req.Input {
-			rows = append(rows, map[string]any{"index": i, "embedding": []float32{1}})
-		}
-		body := map[string]any{"model": "m", "data": rows}
+	srv := embedStub(t, func(call, n int) (int, any) {
 		// Batch 2 of 4 reports nothing, so it cannot be priced; the others
 		// can, and the priced ones AFTER it are what the sticky provenance
 		// has to survive.
-		if calls != 2 {
-			body["usage"] = map[string]any{"prompt_tokens": len(req.Input)}
+		if call == 2 {
+			return http.StatusOK, embedReply(embedRows(n), -1)
 		}
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	t.Cleanup(srv.Close)
+		return http.StatusOK, embedReply(embedRows(n), n)
+	})
 
 	resp, warnings, err := clientOn(t, srv.URL).Embed(context.Background(), EmbedRequest{
 		Model:  "text-embedding-3-small",
@@ -454,18 +384,11 @@ func TestEmbed_PartialUsageIsNotSummed(t *testing.T) {
 // dimensions is sent only where the profile says the model takes it; elsewhere it
 // is a refusal, and under BestEffort a drop with a warning.
 func TestEmbed_DimensionsFollowsTheProfile(t *testing.T) {
+	const oneRow = `{"model":"m","data":[{"index":0,"embedding":[1]}]}`
 	dims := 256
 
 	t.Run("supported", func(t *testing.T) {
-		var seen []byte
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			seen, _ = io.ReadAll(r.Body)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"model": "m",
-				"data":  []map[string]any{{"index": 0, "embedding": []float32{1}}},
-			})
-		}))
-		t.Cleanup(srv.Close)
+		srv := jsonServer(t, 200, oneRow)
 		if _, _, err := clientOn(t, srv.URL).Embed(context.Background(), EmbedRequest{
 			Model:      "text-embedding-3-small",
 			Inputs:     []string{"a"},
@@ -473,7 +396,7 @@ func TestEmbed_DimensionsFollowsTheProfile(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Embed: %v", err)
 		}
-		if !strings.Contains(string(seen), `"dimensions":256`) {
+		if seen := string(srv.lastBody()); !strings.Contains(seen, `"dimensions":256`) {
 			t.Errorf("body = %s", seen)
 		}
 	})
@@ -508,15 +431,7 @@ func TestEmbed_DimensionsFollowsTheProfile(t *testing.T) {
 	})
 
 	t.Run("BestEffort drops it", func(t *testing.T) {
-		var seen []byte
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			seen, _ = io.ReadAll(r.Body)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"model": "m",
-				"data":  []map[string]any{{"index": 0, "embedding": []float32{1}}},
-			})
-		}))
-		t.Cleanup(srv.Close)
+		srv := jsonServer(t, 200, oneRow)
 		c := New(Config{BaseURL: srv.URL, Registry: reg})
 		_, warnings, err := c.Embed(context.Background(), EmbedRequest{
 			Model:      "old-embed",
@@ -527,7 +442,7 @@ func TestEmbed_DimensionsFollowsTheProfile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Embed: %v", err)
 		}
-		if strings.Contains(string(seen), "dimensions") {
+		if seen := string(srv.lastBody()); strings.Contains(seen, "dimensions") {
 			t.Errorf("dimensions reached an endpoint that rejects it: %s", seen)
 		}
 		var saw bool
@@ -577,20 +492,13 @@ func TestEmbed_MalformedRequestsNeverReachTheNetwork(t *testing.T) {
 	}
 }
 
-// The endpoints are not interchangeable, in either direction.
+// The endpoints are not interchangeable. Chat on an embeddings model is
+// TestValidate_EndpointMismatchDoesNotAdviseBestEffort.
 func TestEmbed_WrongEndpointIsRefused(t *testing.T) {
 	c := New(Config{BaseURL: "https://example.invalid", Registry: Default()})
 
 	_, _, err := c.Embed(context.Background(), EmbedRequest{Model: "glm-5.3-flash", Inputs: []string{"a"}})
 	var unsup *UnsupportedError
-	if !errors.As(err, &unsup) || unsup.Demotable {
-		t.Fatalf("error = %T %v, want a non-demotable refusal", err, err)
-	}
-
-	_, _, err = c.Chat(context.Background(), ChatRequest{
-		Model:    "text-embedding-3-small",
-		Messages: []Message{User("hi")},
-	})
 	if !errors.As(err, &unsup) || unsup.Demotable {
 		t.Fatalf("error = %T %v, want a non-demotable refusal", err, err)
 	}

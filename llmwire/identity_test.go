@@ -34,7 +34,7 @@ func TestOpenCodeUserAgentShape(t *testing.T) {
 
 func TestNewSessionID_hasTheUpstreamShapeAndIsUnique(t *testing.T) {
 	seen := map[string]bool{}
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		id := newSessionID(time.Now())
 		if !sessionIDShape.MatchString(id) {
 			t.Fatalf("id %q does not match %s", id, sessionIDShape)
@@ -71,7 +71,7 @@ func TestEmulateOpenCode_sendsTheIdentityAndKeepsOneSession(t *testing.T) {
 	srv := jsonServer(t, http.StatusOK, `{"choices":[{"finish_reason":"stop","message":{"content":"x"}}]}`)
 
 	c := New(Config{BaseURL: srv.URL, EmulateOpenCode: true})
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if _, _, err := c.Chat(context.Background(), ChatRequest{
 			Model: "glm-5.3-flash", Messages: []Message{User("hi")},
 		}); err != nil {
@@ -160,7 +160,6 @@ func TestEmulateOpenCode_rotatesAfterAnIdleGap(t *testing.T) {
 		t.Fatal("the first call reported a rotation; the id was minted at construction")
 	}
 	now = now.Add(sessionIdleRotation - time.Second)
-	//nolint:govet // shadow: statement-scoped, deliberately not the outer rotated
 	if id, rotated := s.current(); id != first || rotated {
 		t.Fatal("rotated inside the idle window: a burst of related calls must stay one session")
 	}
@@ -168,7 +167,6 @@ func TestEmulateOpenCode_rotatesAfterAnIdleGap(t *testing.T) {
 	// a session alive indefinitely, the way it does for a person who keeps
 	// working.
 	now = now.Add(sessionIdleRotation - time.Second)
-	//nolint:govet // shadow: statement-scoped, deliberately not the outer rotated
 	if id, rotated := s.current(); id != first || rotated {
 		t.Fatal("rotated while still active; the gap is measured from the last call")
 	}

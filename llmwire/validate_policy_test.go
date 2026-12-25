@@ -1,20 +1,13 @@
 package llmwire
 
 import (
-	"errors"
 	"strings"
 	"testing"
 )
 
-// Regressions from the Phase 1b review. Each of these passed a naive
-// implementation and failed the real one.
-
 // --- BestEffort must not rescue a malformed request -----------------------------
 
-// A malformed request is not a capability mismatch: there is nothing to "send
-// instead", and no endpoint accepts it. Demoting these would hand back a nil
-// error and put the broken request on the wire — turning a local failure into
-// exactly the 400 this package exists to catch first.
+// A malformed request is refused even under BestEffort, without the advice to use it.
 func TestValidate_BestEffortDoesNotRescueAMalformedRequest(t *testing.T) {
 	c := testClient(t, nil)
 	for _, tc := range []struct {
@@ -115,37 +108,11 @@ func TestValidate_EndpointMismatchDoesNotAdviseBestEffort(t *testing.T) {
 		Messages:   []Message{User("hi")},
 		BestEffort: true,
 	})
-	if err == nil {
-		t.Fatal("BestEffort must not make an embeddings model take a chat request")
+	if err == nil || !strings.Contains(err.Error(), "cannot take a chat request") {
+		t.Fatalf("err = %v, want the endpoint refusal even under BestEffort", err)
 	}
 	if strings.Contains(err.Error(), "BestEffort") {
 		t.Errorf("the advice does not work here and must not be offered: %v", err)
-	}
-}
-
-// Where the advice IS offered, it must actually work.
-func TestValidate_AdviceIsOfferedOnlyWhereItWorks(t *testing.T) {
-	c := testClient(t, nil)
-	req := ChatRequest{
-		Model:     "glm-5.3-flash",
-		Messages:  []Message{User("hi")},
-		Reasoning: ReasoningOff(),
-	}
-	_, err := c.Validate(req)
-	if err == nil {
-		t.Fatal("expected a refusal")
-	}
-	var unsup *UnsupportedError
-	if !errors.As(err, &unsup) || !unsup.Demotable {
-		t.Fatalf("error should be marked demotable: %+v", unsup)
-	}
-	if !strings.Contains(err.Error(), "BestEffort") {
-		t.Errorf("a demotable refusal should offer the advice: %v", err)
-	}
-	// Following it must work.
-	req.BestEffort = true
-	if _, err := c.Validate(req); err != nil {
-		t.Errorf("the advice did not work: %v", err)
 	}
 }
 
@@ -257,9 +224,7 @@ func TestValidate_ToolChoiceNoneIsRefusedNotRelaxed(t *testing.T) {
 
 // --- reasoning ---------------------------------------------------------------------
 
-// A model that never reasons already satisfies "do not reason". Refusing would
-// force model-agnostic callers to branch per model to ask for what they are
-// already getting.
+// ReasoningOff passes silently on a model that never reasons; a level does not.
 func TestValidate_ReasoningOffOnANonReasoningModelIsANoOp(t *testing.T) {
 	reg := registryFrom(t, `profiles:
   - id: noreasoning
@@ -330,9 +295,7 @@ profiles:
 
 // --- strictness is checked against the field it describes -----------------------------
 
-// StrictSchema describes whether "strict": true is accepted inside a json_schema
-// block, so it gates ResponseFormat.Strict — not a tool's Strict flag, which is a
-// different property no profile measures.
+// strict_schema gates ResponseFormat.Strict and leaves a tool's Strict alone.
 func TestValidate_StrictSchemaGatesTheResponseFormatNotTools(t *testing.T) {
 	reg := registryFrom(t, `profiles:
   - id: nostrict

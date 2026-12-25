@@ -83,7 +83,7 @@ func TestDecide_Scripted(t *testing.T) {
 		{"option", "team", llmwiretest.Choose("legal", 1)},
 		{"option probability", "team", llmwiretest.Choose("web", 1.5)},
 		{"level count", "severity", llmwiretest.Rate(0.5, 0.2, 0.2, 0.1)},
-		{"level probabilities", "severity", llmwiretest.Rate(1, 2, 7)},
+		{"level probabilities", "severity", llmwiretest.Rate(0, 1.5, 0)}, // score 1.5 is within the levels
 	} {
 		srv := llmwiretest.NewServer(t)
 		srv.SetAnswer(tc.question, tc.answer)

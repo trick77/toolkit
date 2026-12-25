@@ -169,78 +169,52 @@ func TestFromEnvModelsAgainstTheFake(t *testing.T) {
 	}
 }
 
-// A loop that appends resp.Assistant() replays the reasoning on the Responses
-// protocol; one that rebuilds the turn from Content does not, and the fake
-// tells the two apart.
-func TestResponsesModelReplay(t *testing.T) {
-	srv := llmwiretest.NewServer(t)
-	c := srv.Client()
-	ctx := context.Background()
-	req := llmwire.ChatRequest{Model: llmwiretest.ResponsesModel, Messages: []llmwire.Message{llmwire.User("hi")},
-		Reasoning: llmwire.ReasoningEffort("high")}
-	resp, _, err := c.Chat(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if srv.Last().Path != "/responses" || srv.Last().Reasoning() != resp.ReasoningSent || resp.Content != llmwiretest.Reply {
-		t.Fatalf("path %s, reasoning %q vs %q, content %q", srv.Last().Path, srv.Last().Reasoning(), resp.ReasoningSent, resp.Content)
-	}
+// A loop that appends resp.Assistant() replays the reasoning (Responses) or the
+// signed thinking block (Messages); one that rebuilds the turn from Content
+// does not, and the fake tells the two apart.
+func TestReplay(t *testing.T) {
+	for _, tc := range []struct {
+		model, path string
+		replayed    func(llmwiretest.Request) bool
+	}{
+		{llmwiretest.ResponsesModel, "/responses", llmwiretest.Request.ReplayedReasoning},
+		{llmwiretest.MessagesModel, "/messages", llmwiretest.Request.ReplayedThinking},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			srv := llmwiretest.NewServer(t)
+			c := srv.Client()
+			ctx := context.Background()
+			answer := 100
+			req := llmwire.ChatRequest{Model: tc.model, Messages: []llmwire.Message{llmwire.User("hi")},
+				Reasoning: llmwire.ReasoningBalanced(), MaxAnswerTokens: &answer}
+			resp, _, err := c.Chat(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, _ := srv.Last().MaxTokens(); srv.Last().Path != tc.path || srv.Last().Reasoning() != resp.ReasoningSent ||
+				resp.Content != llmwiretest.Reply || n != answer+llmwiretest.BalancedOverhead {
+				t.Fatalf("path %s, reasoning %q vs %q, content %q, cap %d", srv.Last().Path, srv.Last().Reasoning(),
+					resp.ReasoningSent, resp.Content, n)
+			}
 
-	req.Messages = append(req.Messages, resp.Assistant(), llmwire.User("again"))
-	if _, _, err := c.Chat(ctx, req); err != nil || !srv.Last().ReplayedReasoning() {
-		t.Fatalf("Assistant() turn: err %v, replayed %v", err, srv.Last().ReplayedReasoning())
-	}
-	req.Messages[1] = llmwire.Message{Role: llmwire.RoleAssistant, Text: resp.Content}
-	if _, _, err := c.Chat(ctx, req); err != nil || srv.Last().ReplayedReasoning() {
-		t.Fatalf("rebuilt turn: err %v, replayed %v", err, srv.Last().ReplayedReasoning())
-	}
+			req.Messages = append(req.Messages, resp.Assistant(), llmwire.User("again"))
+			if _, _, err := c.Chat(ctx, req); err != nil || !tc.replayed(srv.Last()) {
+				t.Fatalf("Assistant() turn: err %v, replayed %v", err, tc.replayed(srv.Last()))
+			}
+			req.Messages[1] = llmwire.Message{Role: llmwire.RoleAssistant, Text: resp.Content}
+			if _, _, err := c.Chat(ctx, req); err != nil || tc.replayed(srv.Last()) {
+				t.Fatalf("rebuilt turn: err %v, replayed %v", err, tc.replayed(srv.Last()))
+			}
 
-	s, _, err := c.ChatStream(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	res, err := s.Collect(nil)
-	if err != nil || res.Content != llmwiretest.Reply || len(res.Assistant().ResponseItems) != 2 {
-		t.Fatalf("stream: %+v, %v", res, err)
-	}
-}
-
-// The same on the Messages protocol: the signed thinking block goes back with
-// Assistant(), and not with a rebuilt turn.
-func TestMessagesModelReplay(t *testing.T) {
-	srv := llmwiretest.NewServer(t)
-	c := srv.Client()
-	ctx := context.Background()
-	answer := 100
-	req := llmwire.ChatRequest{Model: llmwiretest.MessagesModel, Messages: []llmwire.Message{llmwire.User("hi")},
-		Reasoning: llmwire.ReasoningBalanced(), MaxAnswerTokens: &answer}
-	resp, _, err := c.Chat(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := srv.Last().MaxTokens(); srv.Last().Path != "/messages" || srv.Last().Reasoning() != resp.ReasoningSent ||
-		resp.Content != llmwiretest.Reply || n != 100+llmwiretest.BalancedOverhead {
-		t.Fatalf("path %s, reasoning %q vs %q, content %q, cap %d", srv.Last().Path, srv.Last().Reasoning(),
-			resp.ReasoningSent, resp.Content, n)
-	}
-
-	req.Messages = append(req.Messages, resp.Assistant(), llmwire.User("again"))
-	if _, _, err := c.Chat(ctx, req); err != nil || !srv.Last().ReplayedThinking() {
-		t.Fatalf("Assistant() turn: err %v, replayed %v", err, srv.Last().ReplayedThinking())
-	}
-	req.Messages[1] = llmwire.Message{Role: llmwire.RoleAssistant, Text: resp.Content}
-	if _, _, err := c.Chat(ctx, req); err != nil || srv.Last().ReplayedThinking() {
-		t.Fatalf("rebuilt turn: err %v, replayed %v", err, srv.Last().ReplayedThinking())
-	}
-
-	s, _, err := c.ChatStream(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	res, err := s.Collect(nil)
-	if err != nil || res.Content != llmwiretest.Reply || len(res.Assistant().ResponseItems) != 2 {
-		t.Fatalf("stream: %+v, %v", res, err)
+			s, _, err := c.ChatStream(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			res, err := s.Collect(nil)
+			if err != nil || res.Content != llmwiretest.Reply || len(res.Assistant().ResponseItems) != 2 {
+				t.Fatalf("stream: %+v, %v", res, err)
+			}
+		})
 	}
 }

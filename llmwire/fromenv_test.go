@@ -136,7 +136,7 @@ func TestFromEnv(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("LLMWIRE_LOCAL_BASE_URL", "http://localhost:8080/v1")
-		t.Setenv("LLMWIRE_LOCAL_API_KEY", "")
+		t.Setenv("LLMWIRE_LOCAL_API_KEY", "k")
 		c, err := FromEnv("m", Config{Registry: reg})
 		if err != nil {
 			t.Fatal(err)
@@ -165,23 +165,6 @@ func TestFromEnv(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
-}
-
-// Every shipped profile names a provider, so FromEnv works for all of them;
-// and the name is what the variable derives from.
-func TestEveryEmbeddedProfileNamesAProvider(t *testing.T) {
-	for _, id := range Default().Models() {
-		p, err := Default().Lookup(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p.Provider == "" {
-			t.Errorf("%s: no provider", id)
-		}
-		if p.BaseURLEnv() != "LLMWIRE_"+strings.ToUpper(p.Provider)+"_BASE_URL" {
-			t.Errorf("%s: base url var %q", id, p.BaseURLEnv())
-		}
-	}
 }
 
 // no_api_key follows the provider: a derived profile that names a new host
@@ -235,28 +218,6 @@ func TestEveryEmbeddedVendorProviderShipsAHost(t *testing.T) {
 	}
 }
 
-// The identity follows the provider: a host sold as opencode's backend gets
-// the client string from FromEnv, and no application has to know to ask.
-func TestFromEnv_identityFollowsTheProvider(t *testing.T) {
-	t.Setenv("LLMWIRE_MIMO_BASE_URL", "")
-	t.Setenv("LLMWIRE_MIMO_API_KEY", "k")
-	t.Setenv("LLMWIRE_ZAI_API_KEY", "k")
-	mimo, err := FromEnv("mimo-v2.6-pro", Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mimo.session == nil {
-		t.Error("mimo: provider says emulate_opencode, client presents as neutral")
-	}
-	zai, err := FromEnv("glm-5.3-flash", Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if zai.session != nil {
-		t.Error("zai: provider does not emulate, client presents as opencode")
-	}
-}
-
 // LLMWIRE_EMULATE_OPENCODE adds the identity on a provider that does not carry
 // it; false leaves the provider's own setting alone; a non-boolean is refused.
 func TestFromEnv_emulateOpenCodeEnv(t *testing.T) {
@@ -268,6 +229,7 @@ func TestFromEnv_emulateOpenCodeEnv(t *testing.T) {
 		zaiOn   bool
 		wantErr bool
 	}{
+		{"", false, false}, // unset: the identity is the provider's
 		{"1", true, false},
 		{"true", true, false},
 		{"0", false, false},

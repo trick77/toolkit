@@ -130,9 +130,7 @@ func first[T any](t *testing.T, opts []T) T {
 // preamble is the response head jsonServer and sseServer share: the delay,
 // the content type, the extra headers, the status.
 func (o reply) preamble(w http.ResponseWriter, contentType string, status int) {
-	if o.delay > 0 {
-		time.Sleep(o.delay)
-	}
+	time.Sleep(o.delay)
 	w.Header().Set("Content-Type", contentType)
 	for k, v := range o.header {
 		w.Header().Set(k, v)
@@ -163,14 +161,11 @@ func sseServer(t *testing.T, lines []string, opts ...reply) *testServer {
 func sseHandler(lines []string, o reply) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		o.preamble(w, "text/event-stream", http.StatusOK)
-		flusher, _ := w.(http.Flusher)
 		for i, line := range lines {
 			if _, err := w.Write([]byte(line + "\n\n")); err != nil {
 				return
 			}
-			if flusher != nil {
-				flusher.Flush()
-			}
+			_ = http.NewResponseController(w).Flush()
 			wait := o.gap
 			if o.pause > 0 && i == o.pauseAfter {
 				wait = o.pause
@@ -207,9 +202,6 @@ func clientOn(t *testing.T, url string, cfg ...Config) *Client {
 	t.Helper()
 	c := first(t, cfg)
 	c.BaseURL = url
-	if c.Registry == nil {
-		c.Registry = Default()
-	}
 	if c.Now == nil {
 		c.Now = fixedNow
 	}
@@ -230,7 +222,8 @@ func bubbleClient(t *testing.T, handler http.HandlerFunc, cfg Config) *Client {
 	t.Helper()
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Read first: until then the server does not see the client go away.
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		handler(w, r)
 	}))
 	cfg.HTTPClient = srv.Client()
@@ -250,9 +243,6 @@ func bubbleStream(t *testing.T, idle time.Duration, lines []string, o reply) *Cl
 func capture(t *testing.T, cfg Config) (*Client, *bytes.Buffer) {
 	t.Helper()
 	var buf bytes.Buffer
-	if cfg.Registry == nil {
-		cfg.Registry = Default()
-	}
 	cfg.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return New(cfg), &buf
 }
@@ -323,7 +313,8 @@ func readFixture(t *testing.T, body string) (StreamResult, error) {
 
 func ptr[T any](v T) *T { return &v }
 
-// f64 and i64 spell the typed pointer where ptr(int64(5)) would read worse.
+// i64 spells the typed pointer where ptr(int64(5)) would read worse; f64 is
+// ptr(0.5), and new tests write that.
 func f64(v float64) *float64 { return &v }
 func i64(v int64) *int64     { return &v }
 

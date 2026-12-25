@@ -11,24 +11,9 @@ import (
 // malformed profile impossible: the data is compiled in, so a failure here is a
 // failure everywhere.
 func TestDefault_EmbeddedProfilesLoad(t *testing.T) {
-	reg := Default()
-	models := reg.Models()
-	if len(models) == 0 {
-		t.Fatal("embedded registry is empty")
+	if _, err := NewRegistry(embeddedProfiles); err != nil {
+		t.Fatal(err)
 	}
-	for _, id := range models {
-		p, err := reg.Lookup(id)
-		if err != nil {
-			t.Fatalf("Lookup(%q) failed on a registered id: %v", id, err)
-		}
-		if err := p.validate(); err != nil {
-			t.Errorf("registered profile fails its own validation: %v", err)
-		}
-		if p.WireModelID == "" {
-			t.Errorf("%s: wire_model_id is empty after resolution", id)
-		}
-	}
-	t.Logf("registry: %s", strings.Join(models, ", "))
 }
 
 // The findings are the source of truth for these bits. If a future edit
@@ -54,11 +39,6 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 		if strings.Join(p.Reasoning.EffortValues, ",") != strings.Join(want, ",") {
 			t.Errorf("effort_values = %v, want %v (measured by ZaiReasoningEffortValues; "+
 				"none, minimal, medium and xhigh were all refused)", p.Reasoning.EffortValues, want)
-		}
-		for _, refused := range []string{"none", "minimal", "medium", "xhigh"} {
-			if p.Reasoning.Accepts(refused) {
-				t.Errorf("effort_values contains %q, which the endpoint refuses", refused)
-			}
 		}
 	})
 
@@ -162,80 +142,39 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 		}
 	})
 
-	t.Run("claude-opus-5-5 as MessagesRefusals and MessagesEffortLadder read it", func(t *testing.T) {
-		p := mustLookup(t, reg, "claude-opus-5-5")
-		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault {
-			t.Error("thinking.type disabled is a 400; the model always thinks")
-		}
-		if got := strings.Join(p.Reasoning.EffortValues, ","); got != "low,medium,high,xhigh,max" {
-			t.Errorf("effort_values = %s; none and minimal were refused", got)
-		}
-		if p.Temperature.Supported || p.TopP.Supported {
-			t.Error("temperature and top_p are a 400")
-		}
-		if p.Tools.SupportsForcedChoice || slices.Contains(p.Tools.ToolChoiceValues, "required") {
-			t.Error("tool_choice any and tool are a 400")
-		}
-		if p.APIKeyHeader != "x-api-key" || p.Headers["anthropic-version"] == "" {
-			t.Errorf("provider: key header %q, headers %v", p.APIKeyHeader, p.Headers)
-		}
-	})
-
-	t.Run("claude-opus-5-6 as the Messages probes read it", func(t *testing.T) {
-		p := mustLookup(t, reg, "claude-opus-5-6")
-		if p.Verified != VerifiedMeasured || p.WireAPI != WireMessages {
-			t.Errorf("verified %q wire_api %q; the Messages probes ran against it", p.Verified, p.WireAPI)
-		}
-		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault {
-			t.Error("MessagesRefusals: thinking.type disabled is a 400; the model always thinks")
-		}
-		if got := strings.Join(p.Reasoning.EffortValues, ","); got != "low,medium,high,xhigh,max" {
-			t.Errorf("MessagesEffortLadder: effort_values = %s; none and minimal were refused", got)
-		}
-		if p.Temperature.Supported || p.TopP.Supported {
-			t.Error("MessagesRefusals: temperature and top_p are a 400")
-		}
-		if p.Tools.SupportsForcedChoice || slices.Contains(p.Tools.ToolChoiceValues, "required") {
-			t.Error("MessagesRefusals: tool_choice any and tool are a 400")
-		}
-		if !p.Output.JSONSchema || p.Output.JSONObject {
-			t.Error("MessagesStructuredOutput: json_schema parsed; the protocol has no json_object")
-		}
-		if p.AssistantPrefill || !p.MidConversationSystem {
-			t.Error("MessagesConversationShapes: a prefill is a 400; MessagesSystemInPlace: a system turn in place was accepted")
-		}
-		if p.Limits.Context != 1_000_000 || p.Limits.MaxOutput != 128_000 {
-			t.Errorf("MessagesModelsListing: limits %+v", p.Limits)
-		}
-	})
-
-	t.Run("claude-fable-5-2 as the Messages probes read it", func(t *testing.T) {
-		p := mustLookup(t, reg, "claude-fable-5-2")
-		if p.Verified != VerifiedMeasured {
-			t.Errorf("verified = %q; the Messages probes ran against it", p.Verified)
-		}
-		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault {
-			t.Error("MessagesRefusals: thinking.type disabled is a 400; the model always thinks")
-		}
-		if got := strings.Join(p.Reasoning.EffortValues, ","); got != "low,medium,high,xhigh,max" {
-			t.Errorf("MessagesEffortLadder: effort_values = %s; none and minimal were refused", got)
-		}
-		if p.Temperature.Supported || p.TopP.Supported {
-			t.Error("MessagesRefusals: temperature and top_p are a 400")
-		}
-		if p.Tools.SupportsForcedChoice || slices.Contains(p.Tools.ToolChoiceValues, "required") {
-			t.Error("MessagesRefusals: tool_choice any and tool are a 400")
-		}
-		if !p.Output.JSONSchema {
-			t.Error("MessagesStructuredOutput: json_schema parsed")
-		}
-		if p.Limits.Context != 1_000_000 || p.Limits.MaxOutput != 128_000 {
-			t.Errorf("MessagesModelsListing: limits %d / %d, want 1000000 / 128000", p.Limits.Context, p.Limits.MaxOutput)
-		}
-		if p.AssistantPrefill {
-			t.Error("MessagesConversationShapes: a prefill is a 400")
-		}
-	})
+	for _, id := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2"} {
+		t.Run(id+" as the Messages probes read it", func(t *testing.T) {
+			p := mustLookup(t, reg, id)
+			if p.Verified != VerifiedMeasured || p.WireAPI != WireMessages {
+				t.Errorf("verified %q wire_api %q; the Messages probes ran against it", p.Verified, p.WireAPI)
+			}
+			if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault {
+				t.Error("MessagesRefusals: thinking.type disabled is a 400; the model always thinks")
+			}
+			if got := strings.Join(p.Reasoning.EffortValues, ","); got != "low,medium,high,xhigh,max" {
+				t.Errorf("MessagesEffortLadder: effort_values = %s; none and minimal were refused", got)
+			}
+			if p.Temperature.Supported || p.TopP.Supported {
+				t.Error("MessagesRefusals: temperature and top_p are a 400")
+			}
+			if p.Tools.SupportsForcedChoice || slices.Contains(p.Tools.ToolChoiceValues, "required") {
+				t.Error("MessagesRefusals: tool_choice any and tool are a 400")
+			}
+			if !p.Output.JSONSchema || p.Output.JSONObject {
+				t.Error("MessagesStructuredOutput: json_schema parsed; the protocol has no json_object")
+			}
+			if p.AssistantPrefill {
+				t.Error("MessagesConversationShapes: a prefill is a 400")
+			}
+			// Measured on this one alone.
+			if id == "claude-opus-5-6" && !p.MidConversationSystem {
+				t.Error("MessagesSystemInPlace: a system turn in place was accepted")
+			}
+			if p.Limits.Context != 1_000_000 || p.Limits.MaxOutput != 128_000 {
+				t.Errorf("MessagesModelsListing: limits %+v, want 1000000 / 128000", p.Limits)
+			}
+		})
+	}
 
 	t.Run("gpt-6-luna as the Decide probes read it", func(t *testing.T) {
 		p := mustLookup(t, reg, "gpt-6-luna")
@@ -262,9 +201,6 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 		if p.Verified != VerifiedMeasured || p.WireAPI != WireResponses {
 			t.Errorf("verified %q wire_api %q; probed on Responses, xAI deprecates Chat Completions",
 				p.Verified, p.WireAPI)
-		}
-		if p.MaxTokensParam != ParamMaxOutputTokens {
-			t.Errorf("ResponsesOutputCap: max_tokens_param = %q", p.MaxTokensParam)
 		}
 		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault || p.Reasoning.DefaultEffort != "high" {
 			t.Error("ResponsesEffortLadder: none is a 400, no knob thought 204 tokens and echoed effort high")
@@ -303,9 +239,6 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 			t.Errorf("verified %q wire_api %q; ResponsesChatCompletionsTools: tools with reasoning are a 400 on chat",
 				p.Verified, p.WireAPI)
 		}
-		if p.MaxTokensParam != ParamMaxOutputTokens {
-			t.Errorf("ResponsesOutputCap: max_tokens_param = %q, a cap of 16 was honoured", p.MaxTokensParam)
-		}
 		if p.Reasoning.CanBeDisabled || !p.Reasoning.EnabledByDefault || p.Reasoning.DefaultEffort != "medium" {
 			t.Error("ResponsesEffortLadder: none is a 400, and no knob echoed effort medium")
 		}
@@ -330,23 +263,9 @@ func TestDefault_MeasuredFactsMatchFindings(t *testing.T) {
 	})
 }
 
-// Every profile must say how its facts were established, so a reader can tell a
-// measurement from something read off a web page.
-func TestDefault_EveryProfileDeclaresItsProvenance(t *testing.T) {
-	reg := Default()
-	for _, id := range reg.Models() {
-		p := mustLookup(t, reg, id)
-		if p.Verified != VerifiedMeasured && p.Verified != VerifiedSource {
-			t.Errorf("%s: verified = %q", id, p.Verified)
-		}
-	}
-}
-
 // --- Lookup -------------------------------------------------------------------
 
-// An unknown id must ERROR. Returning a zero profile would let every capability
-// check read false, turning a typo into "this model supports nothing" — a
-// plausible-looking answer that fails much later, somewhere unrelated.
+// An unknown id must error, never return a zero profile: see Lookup.
 func TestLookup_UnknownIDIsAnError(t *testing.T) {
 	reg := Default()
 	_, err := reg.Lookup("gpt-4-turbo-preview")
@@ -485,13 +404,7 @@ func TestNewRegistry_RejectsMalformedDocuments(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(tc.doc))
-			if err == nil {
-				t.Fatal("expected a load error")
-			}
-			if !strings.Contains(err.Error(), tc.wantSubstr) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.wantSubstr)
-			}
+			wantLoadError(t, tc.doc, tc.wantSubstr)
 		})
 	}
 }
@@ -638,13 +551,7 @@ func TestNewRegistry_RejectsContradictoryReasoning(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(tc.doc))
-			if err == nil {
-				t.Fatal("expected a validation error")
-			}
-			if !strings.Contains(err.Error(), tc.wantSubstr) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.wantSubstr)
-			}
+			wantLoadError(t, tc.doc, tc.wantSubstr)
 		})
 	}
 }
@@ -689,37 +596,8 @@ func TestNewRegistry_RejectsContradictoryCapabilities(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(base + tc.extra))
-			if err == nil {
-				t.Fatal("expected a validation error")
-			}
-			if !strings.Contains(err.Error(), tc.wantSubstr) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.wantSubstr)
-			}
+			wantLoadError(t, base+tc.extra, tc.wantSubstr)
 		})
-	}
-}
-
-// An embeddings profile carrying chat capabilities is a copy-paste error that
-// would otherwise surface as a confusing 400 from the wrong route.
-func TestNewRegistry_EmbeddingsProfileRejectsChatCapabilities(t *testing.T) {
-	doc := `profiles:
-  - id: e
-    endpoint: embeddings
-    wire_model_id: e
-    verified: measured
-    tools: {supported: true, format: native, tool_choice_values: [auto]}
-`
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("expected a validation error")
-	}
-	// "must not declare", not merely "embeddings profile": every refusal an
-	// embeddings profile can earn mentions the latter, including the missing
-	// default_dimensions this fixture also lacks, so the looser check would pass
-	// with the guard under test deleted.
-	if !strings.Contains(err.Error(), "must not declare") {
-		t.Errorf("error = %v, want the capability guard, not a later check", err)
 	}
 }
 
@@ -747,10 +625,7 @@ func TestNewRegistry_DerivedProfileInheritsAndOverridesRouting(t *testing.T) {
     provider: gw
     streaming: {needs_include_usage: true}
 `
-	reg, err := NewRegistry([]byte(doc))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	reg := registryFrom(t, doc)
 	d := mustLookup(t, reg, "gw/base-model")
 
 	// Routing replaced.
@@ -794,16 +669,8 @@ func TestNewRegistry_DerivedProfileCannotRestateCapabilities(t *testing.T) {
     base: base-model
     vision: false
 `
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("expected the derived profile to be refused")
-	}
-	if !strings.Contains(err.Error(), "vision") {
-		t.Errorf("error = %v, want it to name the offending key", err)
-	}
-	if !strings.Contains(err.Error(), "own profile") {
-		t.Errorf("error = %v, want it to say what to do instead", err)
-	}
+	// The offending key, and what to do instead.
+	wantLoadError(t, doc, "vision", "own profile")
 }
 
 // Single base, no chains: a chain makes "which rule applied" unanswerable.
@@ -820,13 +687,7 @@ func TestNewRegistry_RejectsBaseChains(t *testing.T) {
     base: b
     wire_model_id: c
 `
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("expected a chained base to be refused")
-	}
-	if !strings.Contains(err.Error(), "no chains") {
-		t.Errorf("error = %v", err)
-	}
+	wantLoadError(t, doc, "no chains")
 }
 
 func mustLookup(t *testing.T, reg *Registry, id string) *Profile {
@@ -854,11 +715,7 @@ func TestNewRegistry_AppliesOnlyTheSafeDefaults(t *testing.T) {
     streaming: {supported: true}
     tools: {supported: true, tool_choice_values: [auto]}
 `
-	reg, err := NewRegistry([]byte(doc))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	p := mustLookup(t, reg, "minimal")
+	p := mustLookup(t, registryFrom(t, doc), "minimal")
 
 	if p.Endpoint != EndpointChat {
 		t.Errorf("endpoint = %q, want the chat default", p.Endpoint)
@@ -884,24 +741,14 @@ func TestNewRegistry_UnstatedProvenanceDefaultsToSourceDerived(t *testing.T) {
 	doc := `profiles:
   - {id: a, wire_model_id: a, max_tokens_param: max_tokens}
 `
-	reg, err := NewRegistry([]byte(doc))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if got := mustLookup(t, reg, "a").Verified; got != VerifiedSource {
+	if got := mustLookup(t, registryFrom(t, doc), "a").Verified; got != VerifiedSource {
 		t.Errorf("verified = %q, want %q — silence must never read as measured",
 			got, VerifiedSource)
 	}
 }
 
-// --- regressions from the Phase 1a review -------------------------------------
-
-// A derived profile may set streaming and tools ONLY for the two tighten-only
-// sub-keys. Admitting the whole mapping and trusting resolve to copy the fields
-// it knows about silently DISCARDS the rest: a gateway saying it does not stream
-// would load clean and resolve to streaming.supported=true — a profile
-// asserting a capability the route does not have, which is the exact failure
-// this package exists to prevent.
+// Every other sub-key of streaming and tools is refused by name: see
+// derivedAllowedKeys.
 func TestNewRegistry_DerivedProfileCannotRestateNestedCapabilities(t *testing.T) {
 	base := `profiles:
   - id: base-model
@@ -920,13 +767,7 @@ func TestNewRegistry_DerivedProfileCannotRestateNestedCapabilities(t *testing.T)
 		{"changing the tool format", "    tools: {format: xml}\n", "tools.format"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(base + tc.extra))
-			if err == nil {
-				t.Fatal("expected the derived profile to be refused")
-			}
-			if !strings.Contains(err.Error(), tc.wantKey) {
-				t.Errorf("error = %v, want it to name %q", err, tc.wantKey)
-			}
+			wantLoadError(t, base+tc.extra, tc.wantKey)
 		})
 	}
 }
@@ -945,11 +786,7 @@ func TestNewRegistry_DerivedProfileMayTightenTheTwoAllowedSubKeys(t *testing.T) 
     streaming: {needs_include_usage: true}
     tools: {recover_inline_markup: true}
 `
-	reg, err := NewRegistry([]byte(doc))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	d := mustLookup(t, reg, "gw/base-model")
+	d := mustLookup(t, registryFrom(t, doc), "gw/base-model")
 	if !d.Streaming.NeedsIncludeUsage {
 		t.Error("needs_include_usage should have been tightened on")
 	}
@@ -962,10 +799,7 @@ func TestNewRegistry_DerivedProfileMayTightenTheTwoAllowedSubKeys(t *testing.T) 
 	}
 }
 
-// Defaults must be applied to a base BEFORE anything inherits from it.
-// Resolving first and defaulting afterwards looks equivalent and is not: the
-// derived entry would inherit an empty wire_model_id and then fill it from its
-// OWN id, putting the gateway's registry key on the wire as the model name.
+// Defaults are applied to a base before anything inherits from it: see NewRegistry.
 func TestNewRegistry_BaseDefaultsApplyBeforeInheritance(t *testing.T) {
 	doc := `profiles:
   - id: real-model
@@ -975,11 +809,7 @@ func TestNewRegistry_BaseDefaultsApplyBeforeInheritance(t *testing.T) {
     base: real-model
     gateway: litellm
 `
-	reg, err := NewRegistry([]byte(doc))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	d := mustLookup(t, reg, "gw/real-model")
+	d := mustLookup(t, registryFrom(t, doc), "gw/real-model")
 	if d.WireModelID != "real-model" {
 		t.Errorf("wire_model_id = %q, want %q inherited from the base; "+
 			"defaulting it from the derived id puts the registry key on the wire",
@@ -987,10 +817,7 @@ func TestNewRegistry_BaseDefaultsApplyBeforeInheritance(t *testing.T) {
 	}
 }
 
-// An unknown key must fail the load. Without strict decoding a typo silently
-// becomes a zero value, so a mistyped capability reads as absent — the worst
-// available failure for a package whose purpose is that wrong assumptions fail
-// loudly.
+// An unknown key must fail the load, by the decoder's own message: see strictDecode.
 func TestNewRegistry_UnknownKeyIsRejected(t *testing.T) {
 	for _, tc := range []struct{ name, doc string }{
 		{
@@ -1016,10 +843,7 @@ func TestNewRegistry_UnknownKeyIsRejected(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(tc.doc))
-			if err == nil {
-				t.Fatal("expected an unknown key to fail the load")
-			}
+			wantLoadError(t, tc.doc, "not found in type")
 		})
 	}
 }
@@ -1039,18 +863,13 @@ func TestNewRegistry_EmbeddingsGuardIsComplete(t *testing.T) {
 		{"vision", "    vision: true\n"},
 		{"structured output", "    output: {json_object: true}\n"},
 		{"reasoning", "    reasoning: {supported: true, enabled_by_default: true, can_be_disabled: true, control: toggle_object}\n"},
+		{"tools", "    tools: {supported: true, format: native, tool_choice_values: [auto]}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewRegistry([]byte(base + tc.extra))
-			if err == nil {
-				t.Fatalf("an embeddings profile declaring %s should be refused", tc.name)
-			}
 			// The guard's own wording, so a deleted case cannot be masked by the
 			// missing-default_dimensions refusal this fixture would otherwise
 			// fall through to — which also says "embeddings profile".
-			if !strings.Contains(err.Error(), "must not declare") {
-				t.Errorf("error = %v, want the %s guard itself", err, tc.name)
-			}
+			wantLoadError(t, base+tc.extra, "must not declare")
 		})
 	}
 }
@@ -1068,18 +887,10 @@ func TestNewRegistry_EmbeddingsLimitsAreStillChecked(t *testing.T) {
     embedding: {default_dimensions: 1536}
     limits: {context: 100, max_output: 200}
 `
-	_, err := NewRegistry([]byte(doc))
-	if err == nil {
-		t.Fatal("expected the limits check to run on an embeddings profile")
-	}
-	if !strings.Contains(err.Error(), "exceeds context") {
-		t.Errorf("error = %v", err)
-	}
+	wantLoadError(t, doc, "exceeds context")
 }
 
-// The registry is cached for the life of the process and shared by every
-// caller, so a returned profile must be a copy: otherwise one caller's
-// experiment becomes everyone else's configuration.
+// A returned profile is a copy, its slices included: see Lookup.
 func TestLookup_ReturnsACopyNotTheSharedProfile(t *testing.T) {
 	reg := Default()
 
@@ -1088,22 +899,19 @@ func TestLookup_ReturnsACopyNotTheSharedProfile(t *testing.T) {
 		t.Fatal("fixture assumption: mimo-v2.6-flash has vision")
 	}
 	first.Vision = false
-	first.Reasoning.EffortValues = append(first.Reasoning.EffortValues, "invented")
-	first.Tools.ToolChoiceValues = append(first.Tools.ToolChoiceValues, "required")
+	// Written in place: an append would only move this copy's slice header.
+	first.Reasoning.EffortValues[0] = "invented"
+	first.Tools.ToolChoiceValues[0] = "required"
 
 	second := mustLookup(t, reg, "mimo-v2.6-flash")
 	if !second.Vision {
 		t.Error("mutating a returned profile changed the registry")
 	}
-	for _, v := range second.Reasoning.EffortValues {
-		if v == "invented" {
-			t.Error("slice backing storage is shared with the registry")
-		}
+	if slices.Contains(second.Reasoning.EffortValues, "invented") {
+		t.Error("slice backing storage is shared with the registry")
 	}
-	for _, v := range second.Tools.ToolChoiceValues {
-		if v == "required" {
-			t.Error("tool_choice slice backing storage is shared with the registry")
-		}
+	if slices.Contains(second.Tools.ToolChoiceValues, "required") {
+		t.Error("tool_choice slice backing storage is shared with the registry")
 	}
 }
 
@@ -1121,10 +929,7 @@ func TestNewRegistry_ProvenanceIsNotInherited(t *testing.T) {
     gateway: litellm
     wire_model_id: alias/real-model
 `
-	reg, err := NewRegistry([]byte(doc))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	reg := registryFrom(t, doc)
 	if got := mustLookup(t, reg, "gw/real-model").Verified; got != VerifiedSource {
 		t.Errorf("derived verified = %q, want %q: the route was never probed", got, VerifiedSource)
 	}

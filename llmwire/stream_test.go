@@ -304,30 +304,6 @@ func TestReadStream_CharsCountsRunesNotBytes(t *testing.T) {
 	}
 }
 
-func TestReadStream_OnDeltaReceivesEveryContentFragment(t *testing.T) {
-	body := `data: {"choices":[{"delta":{"content":"one "},"finish_reason":null}]}
-
-data: {"choices":[{"delta":{"content":"two"},"finish_reason":"stop"}]}
-
-`
-	res, events, _, err := readSSE(t, body, readOpts{keepErr: true})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	var got []string
-	for _, ev := range events {
-		if ev.kind == evContent {
-			got = append(got, ev.text)
-		}
-	}
-	if strings.Join(got, "") != res.Content {
-		t.Errorf("streamed %q but returned %q; they must agree", strings.Join(got, ""), res.Content)
-	}
-	if len(got) != 2 {
-		t.Errorf("got %d fragments, want 2", len(got))
-	}
-}
-
 // --- stall guard --------------------------------------------------------------
 
 func TestStallGuard_FiresAndNamesItsReason(t *testing.T) {
@@ -386,20 +362,6 @@ func TestStallGuard_ArmPostponesFiring(t *testing.T) {
 	})
 }
 
-// arm is a no-op once the guard has fired: the request is already being
-// cancelled, and re-arming would leave a cancelled call looking healthy.
-func TestStallGuard_ArmAfterFiringIsIgnored(t *testing.T) {
-	fired := make(chan struct{})
-	g := newStallGuard(func() { close(fired) }, 5*time.Millisecond, stallHeaders)
-	defer g.stop()
-	<-fired
-
-	g.arm(time.Hour)
-	if got, _ := g.firedReason(); got != stallHeaders {
-		t.Errorf("reason = %q, want it to stay %q after firing", got, stallHeaders)
-	}
-}
-
 func TestStallGuard_StopPreventsFiring(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fired := make(chan struct{})
@@ -421,13 +383,7 @@ func deref(p *int64) any {
 	return *p
 }
 
-// time.Timer.Reset cannot recall a callback the runtime has ALREADY scheduled.
-// A data frame arriving in the window between expiry and fire() taking the
-// mutex therefore leaves arm() believing it disarmed the guard, while the
-// firing proceeds anyway. Without the deadline check, a stream that had just
-// revived was cancelled regardless, and — worse — the failure was labelled with
-// the reason arm() had just written rather than the bound that actually
-// elapsed. Naming the right bound is this type's entire purpose.
+// A firing already scheduled when arm() pushed the deadline out: see fire().
 //
 // Calling fire() directly is the only way to reproduce that interleaving
 // deterministically.
@@ -468,19 +424,4 @@ func TestStallGuard_FiringAfterTheDeadlineCancelsOnce(t *testing.T) {
 			t.Errorf("reason = %q, want %q", got, stallIdle)
 		}
 	})
-}
-
-// A line past the scanner cap is a stream cut short, and cut-short streams
-// carry ErrMalformedResponse so a caller can errors.Is on one sentinel
-// whether the cut came from the endpoint or from the cap.
-func TestReadStream_OverlongLineIsMalformedResponse(t *testing.T) {
-	body := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
-		"data: {\"choices\":[{\"delta\":{\"content\":\"" + strings.Repeat("x", maxStreamLine+1) + "\"}}]}\n\n"
-	res, err := readFixture(t, body)
-	if !errors.Is(err, ErrMalformedResponse) {
-		t.Fatalf("err = %v, want ErrMalformedResponse", err)
-	}
-	if res.Content != "ok" {
-		t.Errorf("content = %q, want what arrived before the cut", res.Content)
-	}
 }

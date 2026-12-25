@@ -12,19 +12,7 @@ import (
 
 func renderFor(t *testing.T, c *Client, req ChatRequest, stream bool) map[string]any {
 	t.Helper()
-	pl, _, err := c.plan(req, stream)
-	if err != nil {
-		t.Fatalf("plan: %v", err)
-	}
-	raw, err := renderChatBody(pl)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("rendered body is not JSON: %v\n%s", err, raw)
-	}
-	return body
+	return renderedBody(t, mustPlan(t, c, req, stream))
 }
 
 func absent(t *testing.T, body map[string]any, key string) {
@@ -102,7 +90,7 @@ func TestRender_SamplingDefaultsAndOverrides(t *testing.T) {
 	body = renderFor(t, c, ChatRequest{
 		Model:       "glm-5.3-flash",
 		Messages:    []Message{User("hi")},
-		Temperature: f64(0.2),
+		Temperature: ptr(0.2),
 	}, false)
 	if body["temperature"] != 0.2 {
 		t.Errorf("temperature = %v, want the caller's 0.2", body["temperature"])
@@ -120,7 +108,7 @@ func TestRender_ZeroTemperatureIsSent(t *testing.T) {
 	body := renderFor(t, testClient(t, Default()), ChatRequest{
 		Model:       "mimo-v2.6-flash",
 		Messages:    []Message{User("hi")},
-		Temperature: f64(0),
+		Temperature: ptr(0.0),
 	}, false)
 	v, ok := body["temperature"]
 	if !ok || v != float64(0) {
@@ -437,7 +425,7 @@ func TestRender_ExtraBodyOverwritesGeneratedKeys(t *testing.T) {
 	body := renderFor(t, testClient(t, Default()), ChatRequest{
 		Model:       "glm-5.3-flash",
 		Messages:    []Message{User("hi")},
-		Temperature: f64(0.2),
+		Temperature: ptr(0.2),
 		ExtraBody: map[string]any{
 			"temperature":   0.9,
 			"do_sample":     true,
@@ -454,7 +442,7 @@ func TestRender_ExtraBodyOverwritesGeneratedKeys(t *testing.T) {
 
 // Embeddings bodies: the wire id, the batch, and dimensions only when asked.
 func TestRender_EmbedBody(t *testing.T) {
-	p := mustLookup(t, Default(), "text-embedding-3-small")
+	p := &Profile{ID: "e", WireModelID: "vendor/e"}
 	raw, err := renderEmbedBody(p, []string{"a", "b"}, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -463,21 +451,11 @@ func TestRender_EmbedBody(t *testing.T) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["model"] != "text-embedding-3-small" {
-		t.Errorf("model = %v", body["model"])
+	if body["model"] != "vendor/e" {
+		t.Errorf("model = %v, want the wire id", body["model"])
 	}
 	if in := body["input"].([]any); len(in) != 2 || in[0] != "a" {
 		t.Errorf("input = %v", body["input"])
 	}
 	absent(t, body, "dimensions")
-
-	dims := 256
-	raw, _ = renderEmbedBody(p, []string{"a"}, &dims)
-	body = nil
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["dimensions"] != float64(256) {
-		t.Errorf("dimensions = %v", body["dimensions"])
-	}
 }

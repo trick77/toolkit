@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -72,7 +73,9 @@ func TestChat_anomaliesAreNamedWarnings(t *testing.T) {
 		{"empty", `{"choices":[{"finish_reason":"stop","message":{"content":""}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":0}}`,
 			`level=WARN msg="answer empty"`},
-		{"tool call only", `{"choices":[{"finish_reason":"tool_calls","message":{"content":"",
+		// "stop", as beside a call recovered from inline markup: only the call
+		// itself tells this turn from an empty answer.
+		{"tool call only", `{"choices":[{"finish_reason":"stop","message":{"content":"",
 			"tool_calls":[{"id":"1","type":"function","function":{"name":"f","arguments":"{}"}}]}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
 			`level=DEBUG msg="call finished"`},
@@ -93,31 +96,33 @@ func TestChat_anomaliesAreNamedWarnings(t *testing.T) {
 
 // A failure is a Warn naming the bound, with the timing it fired at.
 func TestChatStream_logsTheBoundThatFired(t *testing.T) {
-	srv := sseServer(t, []string{
+	lines := []string{
 		`data: {"choices":[{"delta":{"content":"hel"}}]}`,
 		`data: {"choices":[{"delta":{"content":"lo"}}]}`,
-	}, reply{gap: 30 * time.Second})
-	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: 500 * time.Millisecond, CallTimeout: 20 * time.Second})
-	s, _, err := c.ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatal(err)
 	}
-	defer s.Close()
-	if _, err := s.Collect(nil); !errors.Is(err, ErrStreamIdle) {
-		t.Fatalf("err = %v, want the idle bound", err)
-	}
-	wantAll(t, buf.String(), `level=WARN msg="call failed"`, "kind=chat_stream",
-		" err=\"llmwire: stream idle for 500ms\"", " total=", "content_chars=3")
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		// Now is the bubble's clock, so the logged total is the bound exactly.
+		c := bubbleClient(t, sseHandler(lines, reply{gap: 30 * time.Second}), Config{
+			IdleTimeout: 500 * time.Millisecond, Now: time.Now, Logger: slog.New(slog.NewTextHandler(&buf, nil)),
+		})
+		if _, err := collectStream(t, c, hiRequest()); !errors.Is(err, ErrStreamIdle) {
+			t.Fatalf("err = %v, want the idle bound", err)
+		}
+		wantAll(t, buf.String(), `level=WARN msg="call failed"`, "kind=chat_stream",
+			" err=\"llmwire: stream idle for 500ms\"", " total=500ms", "content_chars=3")
+	})
 }
 
 // A non-2xx is a Warn with the status; a 429 adds the retry hint.
 func TestChat_logsTheStatus(t *testing.T) {
-	srv := jsonServer(t, 429, `{"error":{"message":"slow down"}}`)
+	srv := jsonServer(t, 429, `{"error":{"message":"slow down"}}`,
+		reply{header: map[string]string{"Retry-After": "17"}})
 	c, buf := capture(t, Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: 20 * time.Second})
 	if _, _, err := c.Chat(context.Background(), hiRequest()); err == nil {
 		t.Fatal("want an error")
 	}
-	wantAll(t, buf.String(), `level=WARN msg="call failed"`, "status=429", "retry_after=")
+	wantAll(t, buf.String(), `level=WARN msg="call failed"`, "status=429", "retry_after=17s")
 }
 
 // Stats sum every finished call, failures counted apart, and the copy handed
@@ -173,46 +178,31 @@ func TestChat_renderFailureIsLoggedAndCounted(t *testing.T) {
 
 // Timing is measured on the dial failure too: the wait before the transport
 // gave up is the figure that says whether the bound or the host was slow.
-func TestChat_dialFailureCarriesTiming(t *testing.T) {
-	now, _ := stepClock()
-	c, buf := capture(t, Config{BaseURL: "http://127.0.0.1:1", Now: now})
-	if _, _, err := c.Chat(context.Background(), hiRequest()); err == nil {
-		t.Fatal("a dial to port 1 succeeded")
+func TestDialFailureCarriesTiming(t *testing.T) {
+	for name, call := range map[string]func(*Client) error{
+		"chat": func(c *Client) error {
+			_, _, err := c.Chat(context.Background(), hiRequest())
+			return err
+		},
+		// The total must not also count the classification of the error.
+		"chat_stream": func(c *Client) error {
+			_, _, err := c.ChatStream(context.Background(), hiRequest())
+			return err
+		},
+		"embed": func(c *Client) error {
+			_, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: []string{"a"}})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now, _ := stepClock()
+			c, buf := capture(t, Config{BaseURL: "http://127.0.0.1:1", Now: now})
+			if call(c) == nil {
+				t.Fatal("a dial to port 1 succeeded")
+			}
+			// stepClock advances one second per reading: start, then the reading
+			// after Do failed, so the failed dial reports a one-second wait.
+			wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
+		})
 	}
-	// stepClock advances one second per reading: start, then the reading
-	// after Do failed, so the failed dial reports a one-second wait.
-	wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
-}
-
-func TestRawStream_dialFailureCarriesTiming(t *testing.T) {
-	now, _ := stepClock()
-	c := New(Config{BaseURL: "http://127.0.0.1:1", Now: now})
-	res, err := c.RawStream(context.Background(), []byte(`{}`), nil)
-	if err == nil {
-		t.Fatal("a dial to port 1 succeeded")
-	}
-	if res.Timing.Headers != time.Second || res.Timing.Total != time.Second {
-		t.Errorf("timing = %+v, want the measured wait on the dial failure", res.Timing)
-	}
-}
-
-// ChatStream shares RawStream's exchange, so its failed dial logs the same
-// figures rather than a Total that also counts the classification.
-func TestChatStream_dialFailureCarriesTiming(t *testing.T) {
-	now, _ := stepClock()
-	c, buf := capture(t, Config{BaseURL: "http://127.0.0.1:1", Now: now})
-	if _, _, err := c.ChatStream(context.Background(), hiRequest()); err == nil {
-		t.Fatal("a dial to port 1 succeeded")
-	}
-	wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
-}
-
-func TestEmbed_dialFailureCarriesTiming(t *testing.T) {
-	now, _ := stepClock()
-	c, buf := capture(t, Config{BaseURL: "http://127.0.0.1:1", Now: now})
-	_, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: []string{"a"}})
-	if err == nil {
-		t.Fatal("a dial to port 1 succeeded")
-	}
-	wantAll(t, buf.String(), `msg="call failed"`, " headers=1s", " total=1s")
 }

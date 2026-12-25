@@ -67,10 +67,7 @@ func ExampleClient_Validate_warnings() {
 	// compatibility: tool_choice
 }
 
-// One completion, against a stub endpoint so the example is runnable. Warnings
-// ride back alongside a successful response, which is the whole tier-3 policy: a
-// coercion that worked is not an error, and a caller who ignores the middle value
-// still gets a working call.
+// One completion, against a stub endpoint so the example is runnable.
 func ExampleClient_Chat() {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Echo back which output-cap parameter arrived. On this model only
