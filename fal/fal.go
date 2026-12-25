@@ -48,7 +48,7 @@ const (
 	// attemptTimeout bounds one read of a queue document (see attempt).
 	attemptTimeout = 30 * time.Second
 	// resultReserve is what a call with a deadline keeps back from polling
-	// for reading the result and downloading the image (see poll).
+	// for reading the result and downloading the image (see pollBudget).
 	resultReserve = 20 * time.Second
 	// gptImageQuality is the quality every GPT Image request asks for. fal's
 	// default is high: about four times medium's price (1920×1080: $0.158 vs
@@ -565,13 +565,8 @@ func (c *Client) submit(ctx context.Context, j job) (submitResponse, error) {
 
 func (c *Client) poll(ctx context.Context, statusURL string) (statusResponse, error) {
 	timeout := c.pollTimeout
-	// A call with a deadline stops polling early enough to read the result
-	// and download the picture: polled to the last second, an image fal
-	// billed is lost. A deadline nearer than the reserve is left to rule.
 	if deadline, ok := ctx.Deadline(); ok {
-		if left := time.Until(deadline) - resultReserve; left > 0 {
-			timeout = min(timeout, left)
-		}
+		timeout = pollBudget(timeout, time.Until(deadline))
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -610,6 +605,13 @@ func (c *Client) poll(ctx context.Context, statusURL string) (statusResponse, er
 		case <-ticker.C:
 		}
 	}
+}
+
+// pollBudget is how long to poll with left until the caller's deadline: early
+// enough an end to read the result and download the picture, since polled to
+// the last second, an image fal billed is lost.
+func pollBudget(timeout, left time.Duration) time.Duration {
+	return min(timeout, left-min(resultReserve, left/2))
 }
 
 // pollContextError names why polling ended; last is the transient failure
@@ -684,7 +686,7 @@ func (c *Client) do(req *http.Request, stage string, out any) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
 		return httpError(stage, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
@@ -728,12 +730,13 @@ func promptBlocked() error {
 
 // httpError turns a non-2xx queue answer into an error. A moderation refusal
 // can arrive here and not on the status document, as a 422 whose body carries
-// a content_policy_violation type.
+// a content_policy_violation type; body is the whole reply, since a cut one
+// would not parse and be judged by the echoed prompt.
 func httpError(stage string, status int, body string) error {
 	if isContentPolicyBody(body) {
 		return promptBlocked()
 	}
-	return &HTTPError{Stage: stage, Status: status, Body: body}
+	return &HTTPError{Stage: stage, Status: status, Body: strings.ToValidUTF8(body[:min(len(body), 4096)], "")}
 }
 
 // isContentPolicyBody recognises a refusal in an HTTP error body. fal echoes

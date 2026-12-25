@@ -48,6 +48,7 @@ func TestResolveSize(t *testing.T) {
 		{"sides go on the 16 px grid", ModelFlux2Pro, "", 1000, 700, 1008, 704},
 		{"a side under fal's floor is raised", ModelFlux2Pro, "", 1024, 96, 1024, 256},
 		{"a side over fal's cap scales the picture", ModelFlux2Pro, "", 3200, 1024, 2560, 832},
+		{"a size at the cap stays under it on the grid", ModelFlux2Pro, "", 2500, 1600, 2496, 1600},
 		{"gpt image unsized draws about 2 MP", ModelGPTImage2, "16:9", 0, 0, 1920, 1088},
 		{"gpt image unsized square", ModelGPTImage2, "", 0, 0, 1440, 1440},
 		{"gpt image keeps an explicit size", ModelGPTImage2, "", 1024, 1024, 1024, 1024},
