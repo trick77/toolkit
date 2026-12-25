@@ -514,6 +514,19 @@ func TestReadResponsesStream_Failures(t *testing.T) {
 		}
 	}
 
+	// xAI's flat shape keeps its code wherever it turns up under a 200: the
+	// text is the value of "error", the code its sibling.
+	const flat = `{"code":"resource-exhausted","error":"overloaded"}`
+	_, _, streamErr := readResponsesSSE(t, []string{`data: ` + flat})
+	_, _, failedErr := readResponsesSSE(t, []string{`data: {"type":"response.failed","response":` + flat + `}`})
+	_, bodyErr := parseResponsesResponseWith(Redact, json.RawMessage(flat))
+	for where, err := range map[string]error{"stream frame": streamErr, "response.failed": failedErr, "body": bodyErr} {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != "resource-exhausted" || apiErr.Message != "overloaded" {
+			t.Errorf("flat error in %s: %v (%+v)", where, err, apiErr)
+		}
+	}
+
 	// A call cut mid-arguments comes back as far as it got, as readStream
 	// returns one: Collect promises the paid-for partial.
 	res, _, err := readResponsesSSE(t, []string{

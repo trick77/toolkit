@@ -258,6 +258,16 @@ func parseAPIErrorWith(redact redactor, status int, body []byte) *APIError {
 	var bare errorObject
 	if err := json.Unmarshal(body, &bare); err == nil && (bare.Message != "" || len(bare.Code) > 0) {
 		e.fill(clean, bare)
+		// xAI's shape, MEASURED on grok-4.7: {"code":"invalid-argument",
+		// "error":"<the text>"}. The text sits where the wrapper's object
+		// would, so the envelope above fails to decode and the bare object
+		// has a code and no message.
+		var flat struct {
+			Error string `json:"error"`
+		}
+		if e.Message == "" && json.Unmarshal(body, &flat) == nil {
+			e.Message = clean(flat.Error)
+		}
 		return e
 	}
 
@@ -389,8 +399,8 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 
 // Key shapes the endpoints this library talks to actually issue. The length
 // bound is what stops prose ("the sk- prefix") from being mangled; a real key is
-// far longer than sixteen characters.
-var keyPattern = regexp.MustCompile(`(sk|tp)-[A-Za-z0-9_-]{16,}`)
+// far longer than sixteen characters. xai- is xAI's (84 characters in all).
+var keyPattern = regexp.MustCompile(`(sk|tp|xai)-[A-Za-z0-9_-]{16,}`)
 
 // Query parameters that carry a credential. Some OpenAI-compatible deployments
 // accept the key in the URL rather than a header, which is how a bare

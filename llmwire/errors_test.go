@@ -92,6 +92,15 @@ func TestParseAPIError_BareErrorObject(t *testing.T) {
 	}
 }
 
+// xAI puts the text where the wrapper's object would be. Without the message
+// a caller sees a code and nothing to show.
+func TestParseAPIError_FlatErrorStringBesideACode(t *testing.T) {
+	got := parseAPIError(400, []byte(`{"code":"invalid-argument","error":"Seed must be positive"}`))
+	if got.Code != "invalid-argument" || got.Message != "Seed must be positive" {
+		t.Errorf("got code %q message %q", got.Code, got.Message)
+	}
+}
+
 // A body this package cannot parse must still produce an error carrying the
 // text: returning nil would report a failure as a success, and dropping the
 // body would discard the only evidence of what an undocumented endpoint
@@ -193,6 +202,7 @@ func TestRedact_KeyShapes(t *testing.T) {
 	openai := fakeKey("sk", "abcdefghijklmnopqrstuvwxyz012345")
 	tokenPlan := fakeKey("tp", "ABCDEFGHIJKLMNOPQRSTUV")
 	shortish := fakeKey("sk", "0123456789abcdefghij")
+	xai := fakeKey("xai", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
 	for _, tc := range []struct {
 		name, in string
@@ -201,6 +211,7 @@ func TestRedact_KeyShapes(t *testing.T) {
 		{"openai style", "bad key " + openai + " supplied", openai},
 		{"token plan style", "auth failed for " + tokenPlan, tokenPlan},
 		{"in a json blob", `{"error":{"message":"invalid key ` + shortish + `"}}`, shortish},
+		{"xai style", "Incorrect API key provided: " + xai, xai},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Redact(tc.in)

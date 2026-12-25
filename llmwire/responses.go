@@ -363,7 +363,7 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	}
 	// A failure under a 200, the gateway's {"error":…} or a failed response.
 	if jsonPresent(w.Error) {
-		return turn{}, parseAPIErrorWith(redact, 0, w.Error)
+		return turn{}, parseAPIErrorWith(redact, 0, errorBody(w.Error, raw))
 	}
 
 	t := turn{model: w.Model, usage: parseUsage(w.Usage)}
@@ -432,6 +432,16 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 			ErrResponseShape, bodySnippet(redact, raw))
 	}
 	return t, nil
+}
+
+// errorBody is what the error parser gets for an "error" member found under a
+// 200: the member, or the object holding it when the member is a bare string.
+// xAI's shape is {"code":…,"error":"text"}, the code a sibling of the text.
+func errorBody(member json.RawMessage, whole []byte) []byte {
+	if len(member) > 0 && member[0] == '"' {
+		return whole
+	}
+	return member
 }
 
 // summaryBreak separates the parts of a reasoning summary (head comment).
@@ -670,7 +680,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		case "response.failed":
 			var r wireResponse
 			if json.Unmarshal(ev.Response, &r) == nil && jsonPresent(r.Error) {
-				frameErr = parseAPIErrorWith(redact, 0, r.Error)
+				frameErr = parseAPIErrorWith(redact, 0, errorBody(r.Error, ev.Response))
 			} else {
 				frameErr = fmt.Errorf("llmwire: %w: response.failed with no error object", ErrResponseShape)
 			}
@@ -678,7 +688,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
 		case "":
 			if jsonPresent(ev.Error) {
-				frameErr = parseAPIErrorWith(redact, 0, ev.Error)
+				frameErr = parseAPIErrorWith(redact, 0, errorBody(ev.Error, []byte(payload)))
 			}
 		}
 		if frameErr != nil || completed {
