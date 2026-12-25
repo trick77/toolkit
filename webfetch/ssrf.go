@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"syscall"
+	"time"
 
 	"github.com/trick77/toolkit/internal/netguard"
 )
@@ -53,6 +54,12 @@ var dialControl = GuardedControl
 // call so dialControl is read at dial time: the transport is created once for
 // the process, and the test hook above must still take effect after that.
 func dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	d := &net.Dialer{Control: dialControl}
-	return d.DialContext(ctx, network, addr)
+	return newDialer().DialContext(ctx, network, addr)
+}
+
+// newDialer bounds each dial: http.Transport detaches it from the request's
+// deadline, and without one a host's first address, dead, holds the fetch
+// until fetchTimeout while its next one is never tried.
+func newDialer() *net.Dialer {
+	return &net.Dialer{Timeout: 10 * time.Second, Control: dialControl}
 }

@@ -23,7 +23,7 @@ One module, one version line. v0.x: a minor release may break callers, its relea
 | [`mcpserver`](mcpserver) | Stateless [MCP](https://modelcontextprotocol.io) server over streamable HTTP, JSON responses only. Answers the 2026-07-28 revision and the initialize-era ones (2025-11-25, 2025-06-18, 2025-03-26). |
 | [`notify`](notify) | Notifications through [shoutrrr](https://github.com/nicholas-fedor/shoutrrr) service URLs (mail, ntfy, Pushover, Gotify, Telegram, webhooks): every channel at once, each one's result, credentials scrubbed from errors, a severity for the services with a priority. `Plain` makes request text safe to put in a message. |
 | [`tavily`](tavily) | Web search through [Tavily](https://tavily.com)'s search API: a query in, titles, URLs, extracts and scores out. |
-| [`webfetch`](webfetch) | In-process Go port of the reference `mcp-server-fetch`: fetch a URL, extract the main content as Markdown, honour robots.txt, SSRF-guarded. See [its README](webfetch/README.md). Was `github.com/trick77/webfetch`. |
+| [`webfetch`](webfetch) | In-process Go port of the reference `mcp-server-fetch`: fetch a URL, extract the main content as Markdown, SSRF-guarded. Never reads robots.txt. See [its README](webfetch/README.md). Was `github.com/trick77/webfetch`. |
 
 ## mcpserver
 

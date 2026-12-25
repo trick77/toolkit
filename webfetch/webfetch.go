@@ -415,10 +415,11 @@ func readBody(r io.Reader, limit int64) ([]byte, error) {
 // steps only kick in on pages upstream would have garbled. The UTF-8 check is
 // what keeps the library's last-resort guess from turning a UTF-8 body into
 // mojibake whenever its first KiB happens to be pure ASCII. Valid UTF-8 also
-// skips the decoder copy entirely.
+// skips the decoder copy entirely. ISO-2022-JP is exempt: it is all 7-bit, so
+// always valid UTF-8, and only a page's meta charset names it, never the guess.
 func decodeBody(body []byte, contentType string) (string, error) {
 	enc, name, certain := charset.DetermineEncoding(body, contentType)
-	if utf8.Valid(body) && (name == "utf-8" || !certain) {
+	if utf8.Valid(body) && (name == "utf-8" || !certain && name != "iso-2022-jp") {
 		return string(body), nil
 	}
 	decoded, err := enc.NewDecoder().Bytes(body)
@@ -502,11 +503,7 @@ func extractContentFromHTML(page string, base *url.URL, opts Options) string {
 			doc.FindMatcher(m).Remove()
 		}
 		if cs.sel != nil || opts.FullPage {
-			// Readability absolutizes links and drops javascript: links
-			// itself; do the same here so both paths agree (the latter in
-			// selectorMarkdown, after matching).
-			absolutizeLinks(doc, base)
-			return selectorMarkdown(doc, cs.sel)
+			return selectorMarkdown(doc, cs.sel, base)
 		}
 	}
 	// ParseAndMutate needs no copy: the tree is not used again.
@@ -642,9 +639,10 @@ func normalizeText(s string) string {
 }
 
 // selectorMarkdown converts the subtree(s) matching m (Selector) or, with a nil
-// m, the whole body (FullPage) of an already-normalized, pruned,
-// link-absolutized document to Markdown, skipping Readability.
-func selectorMarkdown(doc *goquery.Document, m goquery.Matcher) string {
+// m, the whole body (FullPage) of an already-normalized, pruned document to
+// Markdown, skipping Readability. Links are made absolute and javascript: ones
+// dropped as Readability does, but only after matching: m sees them as written.
+func selectorMarkdown(doc *goquery.Document, m goquery.Matcher, base *url.URL) string {
 	var fragment string
 	if m != nil {
 		sel := doc.FindMatcher(m)
@@ -654,15 +652,20 @@ func selectorMarkdown(doc *goquery.Document, m goquery.Matcher) string {
 		if sel.Length() == 0 {
 			return errNoSelector
 		}
+		absolutizeLinks(doc, base)
 		dropScriptLinks(sel)
 		var b strings.Builder
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if h, err := goquery.OuterHtml(s); err == nil {
-				b.WriteString(h)
+		for _, s := range sel.EachIter() {
+			h, err := goquery.OuterHtml(s)
+			if err != nil {
+				// Left out, the rest would read as the whole match.
+				return errSimplify
 			}
-		})
+			b.WriteString(h)
+		}
 		fragment = b.String()
 	} else { // FullPage
+		absolutizeLinks(doc, base)
 		dropScriptLinks(doc.Selection)
 		if body := doc.Find("body"); body.Length() > 0 {
 			fragment, _ = body.Html()
@@ -760,17 +763,16 @@ func articleFrontmatter(a readability.Article) string {
 }
 
 // yamlQuote renders s as a double-quoted YAML scalar, escaping backslashes and
-// double quotes and flattening any embedded newlines/tabs to spaces so the
-// value stays on a single frontmatter line.
+// double quotes and flattening control characters to spaces: YAML forbids most
+// of them, and a newline would leave the value's single frontmatter line.
 func yamlQuote(s string) string {
-	s = strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		"\n", " ",
-		"\r", " ",
-		"\t", " ",
-	).Replace(s)
-	return `"` + s + `"`
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
 // pdfMagic starts every PDF, whatever Content-Type it is served with.
