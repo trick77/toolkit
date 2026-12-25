@@ -82,8 +82,9 @@ type TokenSource interface {
 	Invalidate(refused string)
 }
 
-// Client calls the API. BaseURL and HTTP default when empty; the zero policy
-// is one try and no wait on a 429, for a caller someone waits on.
+// Client calls the API. BaseURL and HTTP default when empty; redirects are
+// refused, whatever HTTP says. The zero policy is one try and no wait on a
+// 429, for a caller someone waits on.
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -436,7 +437,7 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 			return ctx.Err()
 		case err != nil:
 			failures++
-			if failures >= tries || (c.Retryable != nil && !c.Retryable(err)) {
+			if failures >= tries || errors.Is(err, errOversize) || (c.Retryable != nil && !c.Retryable(err)) {
 				if failures > 1 {
 					return fmt.Errorf("%w after %d failed tries", err, failures)
 				}
@@ -460,13 +461,16 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 			return ErrNotFound
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
 			if userToken != "" {
-				switch c.probeDevToken(ctx, dev) {
-				case devTokenAccepted:
-					return ErrUserTokenExpired
-				case devTokenUnknown:
+				accepted, err := c.probeDevToken(ctx, dev)
+				switch {
+				case ctx.Err() != nil:
+					return ctx.Err()
+				case err != nil:
 					// A 429, a 5xx or a network blip on the probe proves nothing:
 					// keep the developer token, blame neither.
-					return fmt.Errorf("apple music: %s returned %d and the check of the developer token failed", redact(path), status)
+					return fmt.Errorf("apple music: %s returned %d and the check of the developer token failed: %w", redact(path), status, err)
+				case accepted:
+					return ErrUserTokenExpired
 				}
 			}
 			if refetched {
@@ -508,34 +512,40 @@ func (c *Client) base() string {
 	return DefaultBaseURL
 }
 
-type probeResult int
-
-const (
-	devTokenAccepted probeResult = iota
-	devTokenRefused
-	devTokenUnknown
-)
-
 // probeDevToken asks Apple whether it accepts dev on a read that needs no user
-// token. Only a 401/403 counts as refused; anything else but a 200 is unknown.
-func (c *Client) probeDevToken(ctx context.Context, dev string) probeResult {
+// token. Only a 401/403 counts as refused; anything else but a 200 is an error.
+func (c *Client) probeDevToken(ctx context.Context, dev string) (accepted bool, err error) {
 	status, _, _, err := c.do(ctx, dev, "", probePath)
 	switch {
 	case err != nil:
-		return devTokenUnknown
+		return false, err
 	case status == http.StatusOK:
-		return devTokenAccepted
+		return true, nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return devTokenRefused
+		return false, nil
 	default:
-		return devTokenUnknown
+		return false, fmt.Errorf("status %d", status)
 	}
 }
 
+// errOversize is a 200 past maxResponseBytes: the next try would be as large.
+var errOversize = fmt.Errorf("larger than %d bytes", maxResponseBytes)
+
+// do sends one GET. The error is a request that got no usable answer: none at
+// all, or a 200 whose body did not arrive whole. Another status decides by
+// itself, whatever came of its body.
 func (c *Client) do(ctx context.Context, dev, userToken, path string) (int, http.Header, []byte, error) {
+	fail := func(err error) (int, http.Header, []byte, error) {
+		// A *url.Error prints the whole URL, search term included.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
+		return 0, nil, nil, fmt.Errorf("apple music: %s: %w", redact(path), err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+path, nil)
 	if err != nil {
-		return 0, nil, nil, err
+		return fail(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+dev)
 	if userToken != "" {
@@ -544,18 +554,25 @@ func (c *Client) do(ctx context.Context, dev, userToken, path string) (int, http
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Referer", origin+"/")
 	req.Header.Set("Accept", "application/json")
-	client := c.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+	client := http.Client{Timeout: 20 * time.Second}
+	if c.HTTP != nil {
+		client = *c.HTTP
 	}
+	// net/http forwards Media-User-Token to wherever a Location points.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("apple music: %s: %w", redact(path), err)
+		return fail(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return 0, nil, nil, fmt.Errorf("apple music: %s: read: %w", redact(path), err)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if resp.StatusCode == http.StatusOK {
+		if err != nil {
+			return fail(fmt.Errorf("read: %w", err))
+		}
+		if len(body) > maxResponseBytes {
+			return fail(errOversize)
+		}
 	}
 	return resp.StatusCode, resp.Header, body, nil
 }
