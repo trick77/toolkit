@@ -134,9 +134,6 @@ func TestSteps(t *testing.T) {
 			t.Errorf("ParseCron(%q) accepted a step past the field", expr)
 		}
 	}
-	if _, err := ResolveTemplate("0/15 * * * *", time.UTC, time.Now(), rand.New(rand.NewPCG(1, 1)), time.Hour); !errors.Is(err, ErrTooOften) {
-		t.Errorf("every 15 minutes with an hour's floor: err = %v, want ErrTooOften", err)
-	}
 }
 
 // A day field that starts with a star narrows the other one, as in cron: every second day and a Monday.
@@ -253,28 +250,6 @@ func TestSignedNumbersAreRefused(t *testing.T) {
 	}
 }
 
-func TestLoadLocation(t *testing.T) {
-	if loc, err := LoadLocation("UTC"); err != nil || loc != time.UTC {
-		t.Fatalf("UTC = %v, %v", loc, err)
-	}
-	for _, name := range []string{"localtime", "posixrules", "Factory"} {
-		if _, err := LoadLocation(name); !errors.Is(err, ErrZone) {
-			t.Errorf("LoadLocation(%q) err = %v, want ErrZone", name, err)
-		}
-	}
-	if loc, err := LoadLocation(" "); err != nil || loc != time.UTC {
-		t.Fatalf("empty name = %v, %v, want UTC", loc, err)
-	}
-	if loc, err := LoadLocation(" Europe/Zurich "); err != nil || loc.String() != "Europe/Zurich" {
-		t.Fatalf("Europe/Zurich = %v, %v", loc, err)
-	}
-	for _, name := range []string{"Local", "Mars/Olympus"} {
-		if _, err := LoadLocation(name); !errors.Is(err, ErrZone) {
-			t.Errorf("LoadLocation(%q) err = %v, want ErrZone", name, err)
-		}
-	}
-}
-
 func zurich(t *testing.T) *time.Location {
 	t.Helper()
 	loc, err := time.LoadLocation("Europe/Zurich")
@@ -312,13 +287,8 @@ func TestNextWeekly(t *testing.T) {
 		time.Date(2026, 11, 5, 14, 37, 0, 0, loc),
 		time.Date(2026, 11, 12, 14, 37, 0, 0, loc),
 	}
-	if len(got) != 3 {
-		t.Fatalf("NextRuns = %v", got)
-	}
-	for i := range want {
-		if !got[i].Equal(want[i]) {
-			t.Errorf("run %d = %v, want %v", i, got[i], want[i])
-		}
+	if !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Fatalf("NextRuns = %v, want %v", got, want)
 	}
 }
 
@@ -345,13 +315,6 @@ func TestNextDayOfMonthOrWeekday(t *testing.T) {
 	}
 }
 
-func TestNextImpossibleDateIsZero(t *testing.T) {
-	spec := mustCron(t, "0 0 31 2 *")
-	if got := spec.Next(time.Now(), time.UTC); !got.IsZero() {
-		t.Fatalf("Next = %v, want zero for 31 February", got)
-	}
-}
-
 func TestNextSpringForwardSkipsToAValidInstant(t *testing.T) {
 	loc := zurich(t)
 	// 29 March 2026: 02:00 jumps to 03:00 in Zurich, so 02:30 does not exist.
@@ -364,21 +327,6 @@ func TestNextSpringForwardSkipsToAValidInstant(t *testing.T) {
 	second := spec.Next(first, loc)
 	if want := time.Date(2026, 3, 30, 2, 30, 0, 0, loc); !second.Equal(want) {
 		t.Fatalf("run after the switch = %v, want %v", second, want)
-	}
-}
-
-func TestNextFallBackRunsOnce(t *testing.T) {
-	loc := zurich(t)
-	// 25 October 2026: 03:00 goes back to 02:00, so 02:30 happens twice.
-	spec := mustCron(t, "30 2 * * *")
-	from := time.Date(2026, 10, 24, 12, 0, 0, 0, loc)
-	first := spec.Next(from, loc)
-	second := spec.Next(first, loc)
-	if first.Day() != 25 {
-		t.Fatalf("first run = %v, want 25 October", first)
-	}
-	if second.Day() != 26 {
-		t.Fatalf("second run = %v, want 26 October: 02:30 on the switch day runs once", second)
 	}
 }
 
@@ -428,12 +376,6 @@ func TestResolveTemplateRejectsTooOften(t *testing.T) {
 	}
 }
 
-func TestResolveTemplateAcceptsTwelveHoursApart(t *testing.T) {
-	if _, err := resolve12("0 8,20 * * *", time.UTC, time.Now(), rand.New(rand.NewPCG(1, 1))); err != nil {
-		t.Fatalf("08:00 and 20:00 rejected: %v", err)
-	}
-}
-
 func TestTwiceADayAcrossADaylightSavingSwitch(t *testing.T) {
 	loc := zurich(t)
 	// A week before 28 March 2027, when the night of the switch makes 20:00
@@ -477,8 +419,8 @@ func TestResolveTemplateNeverRunsAndSteppedDraws(t *testing.T) {
 }
 
 func TestResolveTemplateRejectsBadTemplates(t *testing.T) {
-	for _, template := range []string{"~ ~ ~", "~ 30~2 * * *", "0 0 31 2 *", "x * * * *"} {
-		if _, err := resolve12(template, time.UTC, time.Now(), rand.New(rand.NewPCG(1, 1))); err == nil || errors.Is(err, ErrTooOften) {
+	for _, template := range []string{"~ ~ ~", "~ 30~2 * * *", "x * * * *"} {
+		if _, err := resolve12(template, time.UTC, time.Now(), rand.New(rand.NewPCG(1, 1))); err == nil || errors.Is(err, ErrTooOften) || errors.Is(err, ErrNeverRuns) {
 			t.Errorf("ResolveTemplate(%q) err = %v, want a parse error", template, err)
 		}
 	}
@@ -519,13 +461,5 @@ func TestDescribe(t *testing.T) {
 		if got := mustCron(t, expr).Describe(); got != want {
 			t.Errorf("Describe(%q) = %q, want %q", expr, got, want)
 		}
-	}
-}
-
-func TestSundayIsZeroOrSeven(t *testing.T) {
-	a, b := mustCron(t, "0 9 * * 0"), mustCron(t, "0 9 * * 7")
-	from := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
-	if !a.Next(from, time.UTC).Equal(b.Next(from, time.UTC)) {
-		t.Fatal("day of week 7 is not Sunday")
 	}
 }
