@@ -326,6 +326,15 @@ type wireOutputItem struct {
 	EncryptedContent string          `json:"encrypted_content"`
 }
 
+// itemFields is what decodeResponse reads of each type; a call's id apart,
+// which it reads by itself.
+var itemFields = partFields{
+	"":              nil,
+	"message":       {"content"},
+	"function_call": {"call_id", "name", "arguments"},
+	"reasoning":     {"id", "summary", "encrypted_content"},
+}
+
 // turn is one assistant turn decoded from a response object.
 type turn struct {
 	content, reasoning, finish string
@@ -396,24 +405,20 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 	var content strings.Builder
 	var summaries []string
 	// unreplayable records a reasoning item that cannot go back; its calls
-	// must not go back alone either (see renderInput). Nor may the rest beside
-	// an item that did not decode, unless its type is one this package leaves
-	// out anyway.
+	// must not go back alone either (see renderInput). Also a call whose id is
+	// unreadable: the rest must not go back as if it were the whole turn.
 	unreplayable := false
 	var lost lostParts
 	for i, rawItem := range w.Output {
-		var it wireOutputItem
-		if err := json.Unmarshal(rawItem, &it); err != nil || it.Type == "" {
-			switch rawType(rawItem) {
-			case "", "function_call", "message":
-				unreplayable = true
-				// null and {} hold nothing to lose.
-				if compactJSON(rawItem) != "{}" {
-					lost.add(fmt.Sprintf("output.%d", i), err)
-				}
-			case "reasoning":
+		it, err := decodePart[wireOutputItem](rawItem, itemFields)
+		if err != nil || it.Type == "" {
+			switch {
+			case emptyPart(rawItem):
+			case rawType(rawItem) == "reasoning":
 				// Not lost: the answer beside it is whole.
 				unreplayable = true
+			case itemFields.holds(rawItem):
+				lost.add(fmt.Sprintf("output.%d", i), err)
 			}
 			continue
 		}
@@ -423,6 +428,15 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 		case "function_call":
 			t.calls = append(t.calls, ToolCall{ID: it.CallID, Type: "function", Name: it.Name,
 				Arguments: argumentsText(it.Arguments)})
+			// The id is for the replay alone: unreadable, it costs that and not
+			// the call.
+			var head struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(rawItem, &head) != nil {
+				unreplayable = true
+			}
+			it.ID = head.ID
 		case "message":
 			content.WriteString(messageText(it))
 		}

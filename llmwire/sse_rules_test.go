@@ -254,11 +254,12 @@ func TestLostFrame_ChatAndMessages(t *testing.T) {
 			`data: {"type":"content_block_start","index":0,"content_block":{"text":"SECRET"}}`, msgA, msgEnd, msgStop},
 			"1 of 5 stream frames did not decode, first: content_block has no type", "", 7},
 		"messages: null block": {readMessagesBody, []string{msgStart,
-			`data: {"type":"content_block_start","index":0,"content_block":null}`, msgA, msgEnd, msgStop},
-			"first: content_block has no type", "", 7},
+			`data: {"type":"content_block_start","index":0,"content_block":null}`, msgA, msgA, msgEnd, msgStop},
+			"1 of 6 stream frames did not decode, first: content_block has no type", "", 7},
 		"messages: no block": {readMessagesBody, []string{msgStart, msgText, msgA,
-			`data: {"type":"content_block_start","index":1}`, msgEnd, msgStop},
-			"first: content_block is unreadable", "a", 7},
+			`data: {"type":"content_block_start","index":1}`,
+			`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`, msgEnd, msgStop},
+			"first: content_block has no type", "a", 7},
 		"messages: delta of another kind": {readMessagesBody, []string{msgStart, msgText, msgA,
 			`data: {"type":"content_block_delta","index":0,"delta":"SECRET"}`, msgEnd, msgStop},
 			"first: delta is string", "a", 7},
@@ -389,6 +390,29 @@ func TestReadMessagesStream_UndecodableVendorBlockIsSkipped(t *testing.T) {
 	res, err := readMessagesBody(t, sseBody(lines))
 	if err != nil || res.Content != "Checking." || res.ResponseItems != nil {
 		t.Errorf("result = %+v, err = %v; want the answer without items", res, err)
+	}
+}
+
+// A block that holds nothing and gets no delta is as if never sent.
+func TestReadMessagesStream_EmptyBlockIsSkipped(t *testing.T) {
+	for _, field := range []string{`,"content_block":null`, `,"content_block":{ }`, ``} {
+		lines := append([]string{opusStream[0], `data: {"type":"content_block_start","index":9` + field + `}`,
+			`data: {"type":"content_block_delta","index":9,"delta":{"type":"vendor_delta"}}`}, opusStream[1:]...)
+		res, err := readMessagesBody(t, sseBody(lines))
+		if err != nil || res.FinishReason != "tool_calls" || len(res.ResponseItems) != 3 {
+			t.Errorf("%q: result = %+v, err = %v; want the whole turn", field, res, err)
+		}
+	}
+}
+
+// A clash in a field the block's type does not use costs nothing.
+func TestReadMessagesStream_ForeignFieldClash(t *testing.T) {
+	res, err := readMessagesBody(t, sseBody([]string{opusStream[0],
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a","data":{"x":1}}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"b"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`}))
+	if err != nil || res.Content != "ab" || len(res.ResponseItems) != 1 || string(res.ResponseItems[0]) != `{"text":"ab","type":"text"}` {
+		t.Errorf("result = %+v, items %s, err = %v", res, res.ResponseItems, err)
 	}
 }
 
