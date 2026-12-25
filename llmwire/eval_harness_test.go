@@ -48,14 +48,15 @@ const (
 	// own. At 60 the documented command died partway with "eval call ceiling
 	// reached", which reads as a harness failure rather than as the budget
 	// guard working. Raised rather than disabled, per ONBOARDING.md: the USD
-	// breaker below is the one that bounds real spend, and a full sweep is
-	// about $0.10 against its $0.50.
+	// breaker below is the one that bounds real spend.
 	defaultMaxCalls = 160
-	// defaultMaxUSD is a circuit breaker, not a budget. A full run at the
-	// per-call caps below costs well under a cent.
+	// defaultMaxUSD is a circuit breaker, not a budget. It holds for a staged
+	// run of the cheap models; one Claude model's probes alone read $0.76 to
+	// $0.88 (FINDINGS.md), so a full run needs it raised.
 	defaultMaxUSD = 0.50
 	// defaultSuiteDeadline bounds the whole run, so an abort still reaches the
-	// spend summary instead of being killed by the outer go test timeout.
+	// spend summary. go test's own timeout defaults to the same 10 minutes and
+	// kills the process without one: run with a longer -timeout.
 	defaultSuiteDeadline = 10 * time.Minute
 	// probeMaxTokens is the per-call completion cap. Every probe asks a
 	// one-sentence question whose ANSWER does not matter — what matters is
@@ -154,9 +155,11 @@ func init() {
 func newMeter() *meter {
 	return &meter{
 		perModel: map[string]int64{},
-		deadline: time.Now().Add(envDuration("LLMWIRE_EVAL_DEADLINE", defaultSuiteDeadline)),
-		maxCalls: int(envInt("LLMWIRE_EVAL_MAX_CALLS", defaultMaxCalls)),
-		maxUSD:   envFloat("LLMWIRE_EVAL_MAX_USD", defaultMaxUSD),
+		deadline: time.Now().Add(envLimit("LLMWIRE_EVAL_DEADLINE", defaultSuiteDeadline, time.ParseDuration)),
+		maxCalls: envLimit("LLMWIRE_EVAL_MAX_CALLS", defaultMaxCalls, strconv.Atoi),
+		maxUSD: envLimit("LLMWIRE_EVAL_MAX_USD", defaultMaxUSD, func(s string) (float64, error) {
+			return strconv.ParseFloat(s, 64)
+		}),
 	}
 }
 
@@ -409,31 +412,42 @@ func asAPIError(err error, target **APIError) bool {
 
 // --- env helpers ---------------------------------------------------------------
 
-func envInt(name string, def int64) int64 {
-	if v := os.Getenv(name); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			return n
-		}
+// envLimit reads one of the meter's bounds. A value that is set and unusable
+// panics: falling back to the default would run with a higher limit than the
+// one asked for.
+func envLimit[T int | float64 | time.Duration](name string, def T, parse func(string) (T, error)) T {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
 	}
-	return def
+	n, err := parse(v)
+	if err != nil || !(n > 0) { // NaN too
+		panic(fmt.Sprintf("%s=%q is not a positive limit", name, v))
+	}
+	return n
 }
 
-func envFloat(name string, def float64) float64 {
-	if v := os.Getenv(name); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
-			return f
-		}
+func TestEnvLimit(t *testing.T) {
+	const name = "LLMWIRE_TEST_LIMIT"
+	t.Setenv(name, "")
+	if got := envLimit(name, 7, strconv.Atoi); got != 7 {
+		t.Errorf("unset: %d, want the default", got)
 	}
-	return def
-}
-
-func envDuration(name string, def time.Duration) time.Duration {
-	if v := os.Getenv(name); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			return d
-		}
+	t.Setenv(name, "3")
+	if got := envLimit(name, 7, strconv.Atoi); got != 3 {
+		t.Errorf("set: %d, want 3", got)
 	}
-	return def
+	for _, v := range []string{"0", "-1", "$1", "0,5"} {
+		t.Setenv(name, v)
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%q was accepted", v)
+				}
+			}()
+			envLimit(name, 7, strconv.Atoi)
+		}()
+	}
 }
 
 func valueOr(p *int64, def int64) int64 {

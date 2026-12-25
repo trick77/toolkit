@@ -317,7 +317,8 @@ the version (`claude-opus-5-5`) to stay on it.
   cost:                                    # USD per 1M tokens, the vendor's own
     input: 0.435                           # decimals, converted exactly from text
     cache_read: 0.0036
-    cache_write: 0                         # "limited-time free" as of verified_on
+    cache_write: 0.435                     # vendor: "limited-time free", so no premium; the
+                                           # lane replaces input, 0 would price it free
     output: 0.87
     source_url: https://mimo.mi.com/docs/en-US/price/pay-as-you-go
     verified_on: 2026-09-22
@@ -380,7 +381,7 @@ Profile data is verified against live endpoints, not taken from documentation â€
 published catalogues disagree with each other and with the endpoints.
 
 ```
-LLMWIRE_EVAL=1 go test -run Probe ./...
+LLMWIRE_EVAL=1 go test -run 'Probe_<Name>' -v -timeout 30m ./llmwire
 ```
 
 Evals skip unless that variable is set, so they never run in CI. With it set, the
