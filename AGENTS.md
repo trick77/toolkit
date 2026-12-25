@@ -11,7 +11,7 @@
   is a batch (Tries 4, no 429 wait: Apple's 429 window lasted ~3.5 h on 2026-11-04, retrying only prolongs it).
   Keep both callers' behavior when changing get.
 - mcpserver: protocol only. App concepts stay in the app (loom's X-Loom-User is loom's `internal/loomuser`, named via
-  `Server.UserHeader`; peeq's channel hint rides `InstructionsFunc`/`DescriptionFunc`).
+  `Server.UserHeader`; peeq's channel hint rides `InstructionsFunc`).
 - analytics: named after the `ANALYTICS_*` settings it reads, never after the product (user: no import may change with
   a product's name). The contract is trick77/trakk's INTEGRATION.md; `Event` carries exactly its fields, never more (raw
   headers carry cookies and credentials). Consumers: ipverse lens, lens-console, lens-gateway, ismimodown.
