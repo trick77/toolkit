@@ -1,21 +1,12 @@
 package mcpserver
 
 import (
-	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 )
 
 // clientCap is what a client such as loom takes for one reply.
 const clientCap = 4 << 20
-
-func replyOf(t *testing.T, res Result) (rpcReply, string) {
-	t.Helper()
-	h := New(Server{Name: "t", Tools: []Tool{{Name: "x", Run: func(context.Context, json.RawMessage) Result { return res }}}})
-	_, r, raw := call(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`, nil)
-	return r, raw
-}
 
 // The budgets bound what is sent: JSON writes a "<" as six bytes, base64 makes
 // a third more of an image or a binary file.
@@ -26,18 +17,17 @@ func TestHandler_defaultBudgetsHoldTheClientCap(t *testing.T) {
 		"image":             {Text: text, Images: []Image{{MimeType: "image/png", Data: make([]byte, 3<<20)}}},
 		"binary file":       {Text: text, Files: []File{{Name: "a.pdf", MimeType: "application/pdf", Data: make([]byte, 3<<20)}}},
 	} {
-		r, raw := replyOf(t, res)
+		_, _, got, raw := callResult(t, Server{}, res)
 		if len(raw) > clientCap {
 			t.Errorf("%s: reply of %d bytes", name, len(raw))
 		}
-		if !strings.Contains(toolText(t, r), "(too large)") {
+		if !strings.Contains(got, "(too large)") {
 			t.Errorf("%s: left out without a note", name)
 		}
 	}
 	res := Result{Text: text, Images: []Image{{MimeType: "image/png", Data: make([]byte, defaultMediaBytes)}},
 		Structured: map[string]any{"k": strings.Repeat("x", maxStructuredBytes-2)}}
-	r, raw := replyOf(t, res)
-	if content, _ := r.Result["content"].([]any); len(content) != 2 || len(raw) > clientCap {
+	if content, _, _, raw := callResult(t, Server{}, res); len(content) != 2 || len(raw) > clientCap {
 		t.Errorf("a full image budget: %d blocks, %d bytes", len(content), len(raw))
 	}
 }
