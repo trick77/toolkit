@@ -219,7 +219,7 @@ func TestTokens_ReadsALaneOrZero(t *testing.T) {
 	}
 }
 
-func TestWireUsage_ReportedDistinguishesNullFromPopulated(t *testing.T) {
+func TestParseUsage_ReportedDistinguishesNullFromPopulated(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		body string
@@ -232,12 +232,8 @@ func TestWireUsage_ReportedDistinguishesNullFromPopulated(t *testing.T) {
 		{"explicit zeros", `{"total_tokens":0}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var w wireUsage
-			if err := json.Unmarshal([]byte(tc.body), &w); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			if got := w.reported(); got != tc.want {
-				t.Errorf("reported() = %v, want %v", got, tc.want)
+			if got := parseUsage(json.RawMessage(tc.body)).Reported(); got != tc.want {
+				t.Errorf("Reported() = %v, want %v", got, tc.want)
 			}
 		})
 	}

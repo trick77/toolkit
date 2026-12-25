@@ -1,6 +1,7 @@
 package llmwire
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,6 +126,7 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (_ *EmbedResponse,
 		out.Usage.Cost.NanoUSD += cost.NanoUSD
 		out.Usage.Cost.Provenance = mergeProvenance(out.Usage.Cost.Provenance, cost.Provenance, start == 0)
 		out.Usage.Cost.AppliedAt = cost.AppliedAt
+		out.Usage.Cost.Tier = cmp.Or(cost.Tier, out.Usage.Cost.Tier)
 		split, splitWarnings := parseGatewayCost(hdr)
 		if len(req.Inputs) <= embedBatchSize {
 			// Single batch only: one batch's split beside a total summed over
@@ -280,13 +282,13 @@ func parseEmbedResponseWith(redact redactor, raw json.RawMessage, want int) (*em
 			return nil, fmt.Errorf("llmwire: %w: embeddings response has index %d outside the batch of %d",
 				ErrResponseShape, d.Index, want)
 		}
-		if out.vectors[d.Index] != nil {
+		if len(out.vectors[d.Index]) != 0 {
 			return nil, fmt.Errorf("llmwire: %w: embeddings response repeats index %d", ErrResponseShape, d.Index)
 		}
 		out.vectors[d.Index] = d.Embedding
 	}
 	for i, v := range out.vectors {
-		if v == nil {
+		if len(v) == 0 {
 			return nil, fmt.Errorf("llmwire: %w: embeddings response has no vector for index %d", ErrResponseShape, i)
 		}
 	}

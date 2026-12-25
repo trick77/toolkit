@@ -81,12 +81,10 @@ type Usage struct {
 	// name this package does not know about.
 	Raw json.RawMessage `json:"raw,omitempty"`
 
-	// reported is whether the wire object carried any accounting at all, by
-	// the same rule the stream parser uses to pick which usage chunk to keep
-	// (wireUsage.reported). Held here rather than re-derived from the lanes
-	// because the two rules differ on one shape: a bare {"total_tokens":N}
-	// is reported on the wire and yields no lane, since this type has no
-	// total lane. Unexported so a caller-built Usage{} reads as not reported —
+	// reported is whether the wire object carried any count at all; the stream
+	// parser picks which usage chunk to keep by it. Held here rather than
+	// re-derived from the lanes because a bare {"total_tokens":N} is reported
+	// and yields no lane: this type has no total lane. Unexported so a caller-built Usage{} reads as not reported —
 	// which also means it does NOT survive a JSON round trip of this struct.
 	// The tags above exist for logging and fixtures, not for reconstruction;
 	// a Usage rebuilt from JSON answers Reported() false whatever it carries.
@@ -108,11 +106,11 @@ type Usage struct {
 	cacheOverflow bool
 }
 
-// Reported says the endpoint sent a usage object with something in it, so a
+// Reported says the endpoint sent a usage object with a count in it, so a
 // zero lane is the endpoint's answer rather than silence. It is NOT "this
-// call can be counted": a bare {"total_tokens":N} or an empty details object
-// is reported and yields no lane. A consumer recording per-call figures gates
-// on Total()'s ok, or a call arrives in its ledger as 0/0 and reads as free. A malformed object
+// call can be counted": a bare {"total_tokens":N} is reported and yields no
+// lane. A consumer recording per-call figures gates on Total()'s ok, or a
+// call arrives in its ledger as 0/0 and reads as free. A malformed object
 // keeps its bytes in Raw and is NOT reported. Every consumer that counts
 // "how many of my calls were accounted for" needs exactly this and was
 // re-deriving it from the lane pointers.
@@ -235,19 +233,6 @@ func (u *wireUsage) normalize() {
 	}
 }
 
-// reported says the endpoint sent a usage object with something in it, so its
-// zeros are answers rather than silence.
-//
-// This is load-bearing during streaming: the chunk carrying finish_reason also
-// carries "usage": null on several endpoints, and the real usage arrives in a
-// later chunk. Keeping "the last usage SEEN" would therefore discard the
-// accounting entirely; the parser keeps the last usage that satisfies this.
-func (u wireUsage) reported() bool {
-	u.normalize()
-	return u.PromptTokens != nil || u.CompletionTokens != nil || u.TotalTokens != nil ||
-		u.PromptTokensDetails != nil || u.CompletionTokensDetails != nil
-}
-
 // parseUsage decodes a raw usage object. An absent, null or malformed one yields
 // the zero Usage — "not reported" — and never an error: a usage field this
 // package cannot read must not fail a completion the caller already received.
@@ -282,7 +267,7 @@ func parseUsage(raw json.RawMessage) Usage {
 	// Reported is judged on what SURVIVED, not on the wire struct: a usage
 	// object whose every figure was negative has nothing countable in it, and
 	// must read as unreported so the call is flagged, not merely unpriced.
-	u.reported = u.Input.Total != nil || u.Output.Total != nil || w.TotalTokens != nil ||
+	u.reported = u.Input.Total != nil || u.Output.Total != nil || nonNegative(w.TotalTokens) != nil ||
 		u.Input.CacheRead != nil || u.Input.CacheWrite != nil ||
 		u.Output.Reasoning != nil || u.Output.Text != nil
 

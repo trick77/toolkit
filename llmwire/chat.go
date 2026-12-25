@@ -66,6 +66,11 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, []Wa
 	resp, err := pl.parse(c.redact, raw)
 	if err != nil {
 		sum.err = err
+		if resp != nil {
+			// Answered and billed, though no answer: counted, not returned.
+			sum.usage = resp.Usage
+			sum.usage.Cost, _ = priceCall(pl.profile, resp.Usage, hdr, 200, at)
+		}
 		return nil, warnings, err
 	}
 	resp.Timing = timing

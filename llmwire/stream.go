@@ -50,7 +50,7 @@ import (
 //     usage all in the SAME chunk.
 //   - The finish_reason chunk commonly carries "usage": null. A usage field
 //     being PRESENT is therefore not the same as usage being REPORTED, so the
-//     last usage that wireUsage.reported() accepts is kept, not the last seen.
+//     last usage with Usage.Reported() is kept, not the last seen.
 //
 // FAILURE INSIDE A SUCCESS
 //
@@ -409,12 +409,11 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		}
 
 		// Keep the last usage actually REPORTED, not the last one seen — the
-		// finish_reason chunk commonly rides along with "usage": null.
-		if len(chunk.Usage) > 0 {
-			var w wireUsage
-			if err := json.Unmarshal(chunk.Usage, &w); err == nil && w.reported() {
-				res.Usage = parseUsage(chunk.Usage)
-			}
+		// finish_reason chunk commonly rides along with "usage": null. An
+		// object with nothing countable stays only until a reported one comes:
+		// its bytes are the evidence, and a gateway's cost may be in them.
+		if u := parseUsage(chunk.Usage); u.Reported() || (u.Raw != nil && !res.Usage.Reported()) {
+			res.Usage = u
 		}
 	}
 
