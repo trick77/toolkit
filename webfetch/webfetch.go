@@ -413,11 +413,12 @@ func readBody(r io.Reader, limit int64) ([]byte, error) {
 // steps only kick in on pages upstream would have garbled. The UTF-8 check is
 // what keeps the library's last-resort guess from turning a UTF-8 body into
 // mojibake whenever its first KiB happens to be pure ASCII. Valid UTF-8 also
-// skips the decoder copy entirely. ISO-2022-JP is exempt: it is all 7-bit, so
-// always valid UTF-8, and only a page's meta charset names it, never the guess.
+// skips the decoder copy entirely. A 7-bit body named ISO-2022-JP is exempt: that
+// charset is always valid UTF-8, and only a page's meta names it, never the guess.
 func decodeBody(body []byte, contentType string) (string, error) {
 	enc, name, certain := charset.DetermineEncoding(body, contentType)
-	if utf8.Valid(body) && (name == "utf-8" || !certain && name != "iso-2022-jp") {
+	jis := name == "iso-2022-jp" && !bytes.ContainsFunc(body, func(r rune) bool { return r >= utf8.RuneSelf })
+	if utf8.Valid(body) && (name == "utf-8" || !certain && !jis) {
 		return string(body), nil
 	}
 	decoded, err := enc.NewDecoder().Bytes(body)
