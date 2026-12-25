@@ -367,6 +367,17 @@ func parseResponsesResponseWith(redact redactor, raw json.RawMessage) (*ChatResp
 	return t.response(raw), nil
 }
 
+// errorBody is what the error parser gets for an "error" member found under a
+// 200: the member alone, since the parser quotes what it cannot decode and the
+// object around it holds the answer. A bare string gets that object: xAI's
+// shape is {"code":…,"error":"text"}, the code a sibling of the text.
+func errorBody(member json.RawMessage, whole []byte) []byte {
+	if len(member) > 0 && member[0] == '"' {
+		return whole
+	}
+	return member
+}
+
 // decodeResponse reads a response object, the body of a non-streamed call or
 // the `response` of a stream's completed event. A finished reply that is no
 // answer returns its usage beside the error.
@@ -377,10 +388,8 @@ func decodeResponse(redact redactor, raw json.RawMessage) (turn, error) {
 			ErrMalformedResponse, err, bodySnippet(redact, raw))
 	}
 	// A failure under a 200, the gateway's {"error":…} or a failed response.
-	// The whole object, not the member: xAI's is {"code":…,"error":"text"},
-	// the code a sibling of the text.
 	if jsonPresent(w.Error) {
-		return turn{}, parseAPIErrorWith(redact, 0, raw)
+		return turn{}, parseAPIErrorWith(redact, 0, errorBody(w.Error, raw))
 	}
 
 	t := turn{model: w.Model, usage: parseUsage(w.Usage)}
@@ -691,7 +700,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 		case "response.failed":
 			var r wireResponse
 			if json.Unmarshal(ev.Response, &r) == nil && jsonPresent(r.Error) {
-				frameErr = parseAPIErrorWith(redact, 0, ev.Response)
+				frameErr = parseAPIErrorWith(redact, 0, errorBody(r.Error, ev.Response))
 			} else {
 				frameErr = fmt.Errorf("llmwire: %w: response.failed with no error object", ErrResponseShape)
 			}
@@ -699,7 +708,7 @@ func readResponsesStream(body io.Reader, guard *stallGuard, bounds streamBounds,
 			frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
 		case "":
 			if jsonPresent(ev.Error) {
-				frameErr = parseAPIErrorWith(redact, 0, []byte(payload))
+				frameErr = parseAPIErrorWith(redact, 0, errorBody(ev.Error, []byte(payload)))
 			}
 		}
 		if frameErr != nil || completed {

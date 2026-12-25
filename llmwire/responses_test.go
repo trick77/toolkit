@@ -522,6 +522,18 @@ func TestReadResponsesStream_Failures(t *testing.T) {
 		}
 	}
 
+	// An error object that does not decode is quoted alone: the response around
+	// it holds the answer.
+	const odd = `{"status":"failed","error":{"message":"boom","code":"x","param":3},"output":[{"type":"message","content":[{"type":"output_text","text":"SECRET ANSWER"}]}]}`
+	_, _, streamErr = readResponsesSSE(t, []string{`data: ` + odd})
+	_, _, failedErr = readResponsesSSE(t, []string{`data: {"type":"response.failed","response":` + odd + `}`})
+	_, bodyErr = parseResponsesResponseWith(Redact, json.RawMessage(odd))
+	for where, err := range map[string]error{"stream frame": streamErr, "response.failed": failedErr, "body": bodyErr} {
+		if err == nil || !strings.Contains(err.Error(), "boom") || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("undecodable error in %s: %v, want the error object alone", where, err)
+		}
+	}
+
 	// A call cut mid-arguments comes back as far as it got, as readStream
 	// returns one: Collect promises the paid-for partial.
 	res, _, err := readResponsesSSE(t, []string{
