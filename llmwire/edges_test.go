@@ -181,7 +181,8 @@ func TestReplay_UndecodableItemDropsTheItems(t *testing.T) {
 		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"a"}}`,
 		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `data: {"type":"message_stop"}`}))
 
-	if err != nil || s.ResponseItems != nil || s.Content != "a" {
+	// In a stream the lost block is an error too.
+	if !errors.Is(err, ErrMalformedResponse) || s.ResponseItems != nil || s.Content != "a" {
 		t.Errorf("messages stream: %+v, err %v", s, err)
 	}
 	for item, replays := range map[string]bool{

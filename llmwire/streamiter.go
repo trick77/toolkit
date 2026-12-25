@@ -281,8 +281,8 @@ func (s *Stream) Event() StreamEvent {
 // 15m0s call cap" — rather than surfacing a bare context error, and a stream that
 // ended without [DONE] or a finish_reason is an error rather than a short answer: a
 // dropped connection looks exactly like a finished one otherwise. So is a stream
-// that lost a frame of the answer to a shape this package cannot decode, even
-// after an EventFinish.
+// that lost a frame of the answer to a shape this package cannot decode: no
+// EventFinish follows the loss, and a loss after EventFinish shows only here.
 func (s *Stream) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

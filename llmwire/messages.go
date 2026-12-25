@@ -3,6 +3,7 @@ package llmwire
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -659,6 +660,22 @@ type messagesEvent struct {
 	Error json.RawMessage `json:"error"`
 }
 
+// carriesAnswer says whether an undecodable event took part of the answer with
+// it. Vendors add event and delta types, and a new one may reuse a field name
+// with another shape: skipped, as a decodable one is.
+func carriesAnswer(eventType string, delta json.RawMessage) bool {
+	switch eventType {
+	case "content_block_start", "message_delta":
+		return true
+	case "content_block_delta":
+		switch rawType(delta) {
+		case "", "text_delta", "thinking_delta", "signature_delta", "input_json_delta":
+			return true
+		}
+	}
+	return false
+}
+
 // streamBlock is one content block being assembled from its deltas.
 type streamBlock struct {
 	blk                             wireBlock
@@ -700,13 +717,12 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			raw := decodeRawFrame(payload)
 			ev = messagesEvent{Message: raw.Message, Usage: raw.Usage, Error: raw.Error}
 			ev.Type, _ = raw.Type.(string)
-			// Only these carry the answer. Vendors add event types, and a new
-			// one may reuse a field name with another shape.
-			switch ev.Type {
-			case "content_block_start", "content_block_delta", "message_delta":
-				lost.add(err)
-				if jsonPresent(ev.Error) {
-					ev.Type = "" // read below as the untyped error frame
+			if carriesAnswer(ev.Type, raw.Delta) {
+				lost.add("", err)
+				// Only an error is still read from it, as the untyped error
+				// frame, and message_delta's usage.
+				if ev.Type != "message_delta" || jsonPresent(ev.Error) {
+					ev.Type = ""
 				}
 			}
 		}
@@ -731,8 +747,12 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 			}
 		case "content_block_start":
 			sb := &streamBlock{}
-			if json.Unmarshal(ev.ContentBlock, &sb.blk) != nil {
+			if err := json.Unmarshal(ev.ContentBlock, &sb.blk); err != nil {
 				a.unreplayable = true
+				switch rawType(ev.ContentBlock) {
+				case "", "text", "thinking", "redacted_thinking", "tool_use":
+					lost.add("content_block", err)
+				}
 				continue
 			}
 			blocks[ev.Index] = sb
@@ -822,26 +842,31 @@ func readMessagesStream(body io.Reader, guard *stallGuard, bounds streamBounds, 
 		res.Usage = usage.usage(usageRaw)
 	}
 
-	if completed {
-		res.FinishReason = messagesFinish(stopReason, len(t.calls))
-	}
-
 	switch {
 	case frameErr != nil:
 		return res, frameErr
-	case !completed && lines.err() != nil:
-		return res, lines.err()
-	case lost.n > 0:
-		// Before checkAnswered: what it would miss may be what was lost.
-		return res, lost.err(&res)
 	case completed:
-		res.ResponseItems = t.items
+		res.FinishReason = messagesFinish(stopReason, len(t.calls))
 		t.finish = res.FinishReason
-		if err := checkAnswered(redact, t, nil); err != nil {
+		err := checkAnswered(redact, t, nil)
+		if lost.n > 0 {
+			// What checkAnswered misses may be what was lost. A broken schema
+			// stands: that reply is discarded whole.
+			if !errors.Is(err, ErrSchemaEnforcement) {
+				err = lost.err(&res)
+			}
+			return res, err
+		}
+		res.ResponseItems = t.items
+		if err != nil {
 			return res, err
 		}
 		emit(streamEvent{kind: evFinish, finishReason: res.FinishReason})
 		return res, nil
+	case lines.err() != nil:
+		return res, lines.err()
+	case lost.n > 0:
+		return res, lost.err(&res)
 	default:
 		return res, endedWithout(&res, "message_stop")
 	}

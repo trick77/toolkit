@@ -3,6 +3,7 @@ package llmwire
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,8 +30,9 @@ import (
 //     unparseable keepalive must not discard an answer that otherwise completed.
 //   - A JSON frame whose choices do not decode is LOST, not skipped: it held
 //     part of the answer. The scan goes on (usage arrives last) and the stream
-//     ends in ErrMalformedResponse beside the partial result. Messages does the
-//     same for its block and message_delta frames; Responses need not, its
+//     ends in ErrMalformedResponse beside the partial result, with no finish
+//     event after the loss. Messages does the same for message_delta and the
+//     block and delta types it knows; Responses need not, its
 //     completed event carries the whole answer.
 //   - Completion is ASSERTED, never inferred. Only "[DONE]" or a finish_reason
 //     ends a stream cleanly. A connection dropped mid-answer ends the scan
@@ -349,8 +351,10 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			raw := decodeRawFrame(payload)
-			if jsonPresent(raw.Choices) {
-				lost.add(err)
+			switch compactJSON(raw.Choices) {
+			case "{}", "[]", `""`: // absent and null read as {}
+			default:
+				lost.add("", err)
 			}
 			chunk = streamChunk{Usage: raw.Usage, Error: raw.Error}
 		}
@@ -398,7 +402,9 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 				res.FinishReason = ch.FinishReason
 				if recovery {
 					heldFinish = &streamEvent{kind: evFinish, finishReason: ch.FinishReason}
-				} else {
+				} else if lost.n == 0 {
+					// A consumer that stops at EventFinish would never see the
+					// loss: withheld, here and in the recovery tail.
 					emit(streamEvent{kind: evFinish, finishReason: ch.FinishReason})
 				}
 			}
@@ -439,7 +445,7 @@ func readStream(body io.Reader, guard *stallGuard, bounds streamBounds, sink fun
 		return res, nil, endErr
 	}
 	defer func() {
-		if heldFinish != nil {
+		if heldFinish != nil && lost.n == 0 {
 			emit(*heldFinish)
 		}
 	}()
@@ -553,8 +559,15 @@ type rawFrame struct {
 	Type    any             `json:"type"`
 	Choices json.RawMessage `json:"choices"`
 	Message json.RawMessage `json:"message"`
+	Delta   json.RawMessage `json:"delta"`
 	Usage   json.RawMessage `json:"usage"`
 	Error   json.RawMessage `json:"error"`
+}
+
+// rawType is the type of a JSON object, "" when it cannot be read.
+func rawType(raw json.RawMessage) string {
+	t, _ := decodeRawFrame(string(raw)).Type.(string)
+	return t
 }
 
 // decodeRawFrame is the zero rawFrame for a payload that is no JSON object.
@@ -571,18 +584,20 @@ type lostFrames struct {
 }
 
 // add records a frame by its decode error, as field path and JSON kind only:
-// the error itself can quote a number out of the answer.
-func (l *lostFrames) add(err error) {
+// the error itself can quote a number out of the answer. at is the field that
+// was decoded, "" for the whole frame.
+func (l *lostFrames) add(at string, err error) {
 	l.n++
 	if l.n > 1 {
 		return
 	}
-	l.first = "unknown field"
+	kind := "unreadable"
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
-		kind, _, _ := strings.Cut(te.Value, " ")
-		l.first = te.Field + " is " + kind
+		at = strings.Trim(at+"."+te.Field, ".")
+		kind, _, _ = strings.Cut(te.Value, " ")
 	}
+	l.first = cmp.Or(at, "frame") + " is " + kind
 }
 
 func (l *lostFrames) err(res *StreamResult) error {
