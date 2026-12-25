@@ -334,15 +334,21 @@ func TestPrice_TierSplitsInputAndOutput(t *testing.T) {
 	}
 }
 
-// The shipped Sol tiers: past 272K input the pricing page's long-context row,
-// 4.00 input / 15.00 output, the same on gpt-6.1-sol and gpt-6.2-sol.
-func TestPrice_SolLongContext(t *testing.T) {
-	for _, id := range []string{"gpt-6.1-sol", "gpt-6.2-sol"} {
-		t.Run(id, func(t *testing.T) { solLongContext(t, mustLookup(t, Default(), id)) })
+// The shipped OpenAI tiers: past 272K input tokens, input doubles and output
+// costs half as much again.
+func TestPrice_LongContext(t *testing.T) {
+	// Nano-USD per token under the threshold.
+	for id, rate := range map[string][2]int64{
+		"gpt-5.4":     {2_500, 15_000},
+		"gpt-5.5":     {5_000, 30_000},
+		"gpt-6.1-sol": {2_000, 10_000},
+		"gpt-6.2-sol": {2_000, 10_000},
+	} {
+		t.Run(id, func(t *testing.T) { longContext(t, mustLookup(t, Default(), id), rate[0], rate[1]) })
 	}
 }
 
-func solLongContext(t *testing.T, p *Profile) {
+func longContext(t *testing.T, p *Profile, input, output int64) {
 	t.Helper()
 	at := time.Unix(0, 0).UTC()
 	for _, tc := range []struct {
@@ -350,8 +356,8 @@ func solLongContext(t *testing.T, p *Profile) {
 		tier     string
 		wantNano int64
 	}{
-		{272_000, "", 272_000*2_000 + 10_000*10_000},
-		{272_001, "long-context", 272_001*4_000 + 10_000*15_000},
+		{272_000, "", 272_000*input + 10_000*output},
+		{272_001, "long-context", 272_001*input*2 + 10_000*output*3/2},
 	} {
 		u := Usage{
 			Input:  InputTokens{Total: i64(tc.prompt), NoCache: i64(tc.prompt)},
