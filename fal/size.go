@@ -16,8 +16,8 @@ import (
 
 const (
 	// defaultSide is the long side of a picture asked for without a size:
-	// every shape fits in the square default, so on a per-megapixel model a
-	// wide or tall picture is cheaper than 1:1, never dearer.
+	// every shape fits in the square default, one billed megapixel, so on a
+	// per-megapixel model none costs more than 1:1.
 	defaultSide = 1024
 	// maxOutputPixels caps what one call may ask for.
 	maxOutputPixels = 4_000_000
@@ -35,10 +35,11 @@ const (
 	// 3:1, sides multiples of 16); 16:9 at 1024×576 is below the area.
 	gptImageMinPixels = 655_360
 	gptImageMaxRatio  = 3
-	// letteringPixels is the area GPT Image draws at when no size is given:
-	// about 2 MP (1920×1088 at 16:9). Lettering needs pixels: at 1024×576 the
-	// labels of a dense picture got a few pixels per letter and came back
-	// garbled. At quality medium it costs next to nothing more.
+	// letteringPixels is the area GPT Image draws at without a size, and the
+	// most an explicit size gets: about 2 MP (1920×1088 at 16:9). Lettering
+	// needs pixels: at 1024×576 the labels of a dense picture got a few pixels
+	// per letter and came back garbled. At quality medium it costs next to
+	// nothing more.
 	letteringPixels = 1920 * 1088
 )
 
