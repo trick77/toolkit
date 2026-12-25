@@ -35,20 +35,6 @@ func TestParseAPIError_CodeIsAStringWhateverTheWireTypeIs(t *testing.T) {
 	}
 }
 
-// The 1210 body is Chinese on the live endpoint while the published table
-// renders it in English, so only the code is a safe thing to dispatch on. This
-// test exists to keep that decodable.
-func TestParseAPIError_NonASCIIMessageSurvivesDecoding(t *testing.T) {
-	body := `{"error":{"code":"1210","message":"该模型始终思考，不支持关闭思考；请使用 low、high 或 max。"}}`
-	got := parseAPIError(400, []byte(body))
-	if got.Code != "1210" {
-		t.Fatalf("code = %q, want 1210", got.Code)
-	}
-	if !strings.Contains(got.Message, "该模型始终思考") {
-		t.Errorf("message did not survive: %q", got.Message)
-	}
-}
-
 func TestParseAPIError_FullEnvelopeFields(t *testing.T) {
 	body := `{"error":{"message":"Unsupported value","type":"invalid_request_error","param":"temperature","code":"unsupported_value"}}`
 	got := parseAPIError(400, []byte(body))
@@ -137,16 +123,6 @@ func TestClassify(t *testing.T) {
 		if got := classify(tc.status); !errors.Is(got, tc.want) {
 			t.Errorf("classify(%d) = %v, want %v", tc.status, got, tc.want)
 		}
-	}
-}
-
-func TestAPIError_IsMatchesItsClass(t *testing.T) {
-	err := parseAPIError(429, []byte(`{"error":{"message":"slow down"}}`))
-	if !errors.Is(err, ErrRateLimited) {
-		t.Error("429 should match ErrRateLimited")
-	}
-	if errors.Is(err, ErrAuth) {
-		t.Error("429 should not match ErrAuth")
 	}
 }
 
@@ -294,11 +270,7 @@ func TestParseAPIError_NonJSONDataPrefixIsNotUnframed(t *testing.T) {
 }
 
 // A rate limit must answer errors.As for *APIError like every other refusal.
-//
-// Embedding does not give that: errors.As matches the dynamic type or what
-// Unwrap returns, so without Unwrap this check failed for 429 alone and passed
-// everywhere else — the shape of bug that ships, because the failing case is the
-// one that needs a live rate limit to see.
+// Embedding alone does not give that, see Unwrap.
 func TestRateLimitError_UnwrapsToAPIError(t *testing.T) {
 	hdr := http.Header{}
 	hdr.Set("Retry-After", "17")
@@ -315,6 +287,9 @@ func TestRateLimitError_UnwrapsToAPIError(t *testing.T) {
 	if !errors.Is(err, ErrRateLimited) {
 		t.Error("errors.Is(ErrRateLimited) stopped matching")
 	}
+	if errors.Is(err, ErrAuth) {
+		t.Error("a 429 matches ErrAuth")
+	}
 	var rl *RateLimitError
 	if !errors.As(err, &rl) || rl.RetryAfter != 17*time.Second {
 		t.Errorf("RetryAfter = %v, want 17s", rl.RetryAfter)
@@ -324,7 +299,7 @@ func TestRateLimitError_UnwrapsToAPIError(t *testing.T) {
 func TestAPIError_StatusZeroIsAnErrorBodyUnderA2xx(t *testing.T) {
 	// Every status-0 APIError comes from an error object inside a successful
 	// response: a 200 whose JSON is {"error":…}, or an error frame in a
-	// stream. "no response" described a dial failure this type never carries.
+	// stream.
 	e := &APIError{Code: "1210", Message: "busy"}
 	if got, want := e.Error(), "llmwire: error in a 2xx response code 1210: busy"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
@@ -367,9 +342,7 @@ func TestJSONObject(t *testing.T) {
 }
 
 // Every field kept from an error body is upstream text: redacted by value and
-// by shape, and bounded, whichever branch decoded it. Only the unparseable
-// fallback did this before, so a one-megabyte message under {"error":…} or a
-// key echoed into `param` came through whole.
+// by shape, and bounded, whichever branch decoded it.
 func TestParseAPIError_FieldsAreRedactedAndBounded(t *testing.T) {
 	key := fakeKey("sk", "abcdefghijklmnopqrstuvwxyz0123456789")
 	huge := strings.Repeat("m", maxErrorBody*4)

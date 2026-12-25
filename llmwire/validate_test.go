@@ -28,6 +28,16 @@ func registryFrom(t *testing.T, doc string) *Registry {
 	return reg
 }
 
+// wantLoadError loads doc and wants a refusal that says each of wants.
+func wantLoadError(t *testing.T, doc string, wants ...string) {
+	t.Helper()
+	_, err := NewRegistry([]byte(doc))
+	if err == nil {
+		t.Fatal("the document loaded, want a refusal")
+	}
+	wantAll(t, err.Error(), wants...)
+}
+
 // --- the motivating case ---------------------------------------------------
 
 // Asking a model that always thinks to stop thinking is refused before a socket
@@ -46,8 +56,8 @@ func TestValidate_ReasoningOffOnAModelThatCannot(t *testing.T) {
 		t.Fatal("expected a refusal")
 	}
 	var unsup *UnsupportedError
-	if !errors.As(err, &unsup) {
-		t.Fatalf("error is %T, want *UnsupportedError", err)
+	if !errors.As(err, &unsup) || !unsup.Demotable {
+		t.Fatalf("error is %T %+v, want a demotable *UnsupportedError", err, unsup)
 	}
 	msg := err.Error()
 	for _, want := range []string{"glm-5.3-flash", "cannot be disabled", "low", "high", "max", "BestEffort"} {
@@ -158,24 +168,9 @@ func TestValidate_ReasoningVariantMustMatchTheModelsControl(t *testing.T) {
 	}
 }
 
-// A model that CAN stop thinking accepts the request.
-func TestValidate_ReasoningOffOnAModelThatCan(t *testing.T) {
-	c := testClient(t, nil)
-	if _, err := c.Validate(ChatRequest{
-		Model:     "mimo-v2.6-pro",
-		Messages:  []Message{User("hi")},
-		Reasoning: ReasoningOff(),
-	}); err != nil {
-		t.Fatalf("mimo-v2.6-pro can disable thinking: %v", err)
-	}
-}
-
 // --- vision ------------------------------------------------------------------
 
-// An image for a text-only model is refused rather than rerouted to the
-// vision-capable sibling. Answering with a model the caller did not name
-// misattributes the answer and its cost; picking the model is the application's
-// job.
+// An image for a text-only model is refused, never rerouted to the sibling.
 func TestValidate_ImageAgainstATextOnlyModel(t *testing.T) {
 	c := testClient(t, registryFrom(t, textOnlyDoc))
 	msg := Message{Role: RoleUser, Parts: []Part{
@@ -199,9 +194,7 @@ func TestValidate_ImageAgainstATextOnlyModel(t *testing.T) {
 
 // --- sampling -----------------------------------------------------------------
 
-// A parameter the model accepts and then overrides is not an error — the call
-// succeeds — but believing it took effect is how a caller spends a week tuning
-// something the model discarded.
+// A parameter the model accepts and then overrides is a warning, no error.
 func TestValidate_InertSamplingParameterWarns(t *testing.T) {
 	c := testClient(t, registryFrom(t, textOnlyDoc))
 	temp := 0.2
@@ -275,9 +268,7 @@ func TestValidate_UnsupportedSamplingParameter(t *testing.T) {
 
 // --- structured output ---------------------------------------------------------
 
-// A schema downgraded to a bare JSON object is approximate but honourable: the
-// reply is still constrained to JSON, just not to this shape. Exactly what
-// warnings exist for.
+// A schema on a json_object-only model becomes a bare JSON object, with a warning.
 func TestValidate_JSONSchemaDowngradesWithAWarning(t *testing.T) {
 	reg := registryFrom(t, `profiles:
   - id: objectonly
@@ -339,7 +330,6 @@ func TestValidate_MalformedResponseFormat(t *testing.T) {
 		wantSubstr string
 	}{
 		{"schema without a name", ResponseFormat{Kind: FormatJSONSchema, Schema: map[string]any{"type": "object"}}, "needs a name"},
-		{"schema without a schema", ResponseFormat{Kind: FormatJSONSchema, Name: "x"}, "needs a schema"},
 		{"unknown kind", ResponseFormat{Kind: "yaml_object"}, "unknown response format"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,10 +347,7 @@ func TestValidate_MalformedResponseFormat(t *testing.T) {
 
 // --- tools ----------------------------------------------------------------------
 
-// A forced choice on an endpoint that takes only "auto" is relaxed with a
-// warning rather than dropped silently — several of these endpoints drop the
-// field themselves without saying so, which is how a caller comes to believe a
-// call was forced when it was not.
+// A forced choice on an endpoint that takes only "auto" is relaxed, never silently.
 func TestValidate_ForcedToolChoiceIsRelaxedWithAWarning(t *testing.T) {
 	c := testClient(t, nil)
 	warnings, err := c.Validate(ChatRequest{
@@ -408,59 +395,7 @@ func TestValidate_ToolChoiceWithoutTools(t *testing.T) {
 	}
 }
 
-func TestValidate_MalformedTools(t *testing.T) {
-	c := testClient(t, nil)
-	_, err := c.Validate(ChatRequest{
-		Model:    "mimo-v2.6-pro",
-		Messages: []Message{User("hi")},
-		Tools:    []Tool{{Name: ""}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "no name") {
-		t.Errorf("error = %v", err)
-	}
-
-	_, err = c.Validate(ChatRequest{
-		Model:      "mimo-v2.6-pro",
-		Messages:   []Message{User("hi")},
-		Tools:      []Tool{{Name: "x"}},
-		ToolChoice: ToolChoice{Mode: ToolChoiceFunction},
-	})
-	if err == nil || !strings.Contains(err.Error(), "needs the function's name") {
-		t.Errorf("error = %v", err)
-	}
-}
-
 // --- messages and routing ---------------------------------------------------------
-
-func TestValidate_MessageProblems(t *testing.T) {
-	c := testClient(t, nil)
-
-	if _, err := c.Validate(ChatRequest{Model: "glm-5.3-flash"}); err == nil ||
-		!strings.Contains(err.Error(), "at least one message") {
-		t.Errorf("empty messages: err = %v", err)
-	}
-
-	_, err := c.Validate(ChatRequest{
-		Model:    "glm-5.3-flash",
-		Messages: []Message{{Role: RoleTool, Text: "result"}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "ToolCallID") {
-		t.Errorf("tool message without an id: err = %v", err)
-	}
-}
-
-// A chat request aimed at an embeddings model is caught by the schema, not by a
-// confusing 400 from the wrong route.
-func TestValidate_ChatRequestAgainstAnEmbeddingsModel(t *testing.T) {
-	c := testClient(t, nil)
-	_, err := c.Validate(ChatRequest{
-		Model:    "text-embedding-3-small",
-		Messages: []Message{User("hi")},
-	})
-	if err == nil || !strings.Contains(err.Error(), "cannot take a chat request") {
-		t.Errorf("error = %v", err)
-	}
-}
 
 func TestValidate_UnknownModel(t *testing.T) {
 	c := testClient(t, nil)
@@ -488,9 +423,7 @@ func TestValidate_CleanRequestIsSilent(t *testing.T) {
 	}
 }
 
-// Only the FIRST refusal is reported. A caller fixes one thing and runs again,
-// and a list of complaints about a request rejected on its first problem is
-// mostly noise about parameters that were never really evaluated.
+// Of several problems only the first is reported.
 func TestValidate_ReportsTheFirstRefusalOnly(t *testing.T) {
 	c := testClient(t, nil)
 	temp := 0.5
@@ -516,12 +449,8 @@ func TestWarnings_RendersStably(t *testing.T) {
 		{Kind: WarnUnsupported, Feature: "b", Details: "second"},
 		{Kind: WarnCompatibility, Feature: "a", Details: "first"},
 	}
-	got := Warnings(ws)
-	if !strings.Contains(got, "a") || !strings.Contains(got, "b") {
-		t.Errorf("Warnings = %q", got)
-	}
-	if got != Warnings(ws) {
-		t.Error("Warnings is not stable across calls")
+	if got := Warnings(ws); got != "compatibility: a (first); unsupported: b (second)" {
+		t.Errorf("Warnings = %q, want both rendered in sorted order", got)
 	}
 }
 

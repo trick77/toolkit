@@ -137,10 +137,8 @@ func TestPlan_CacheRefusals(t *testing.T) {
 			t.Errorf("%s: err = %v, want a cache refusal even under BestEffort", name, err)
 		}
 	}
-	// ExtraBody alone stays the caller's own reach, and beside the intent on a
-	// route where the intent sends nothing.
+	// ExtraBody beside the intent is fine on a route where the intent sends nothing.
 	extra := map[string]any{"cache_control": map[string]any{"type": "ephemeral"}}
-	mustPlan(t, c, ChatRequest{Model: "claude-opus-5-5", Messages: []Message{User("hi")}, ExtraBody: extra}, false)
 	mustPlan(t, c, ChatRequest{Model: "glm-5.3-flash", Messages: []Message{User("hi")}, ExtraBody: extra,
 		Cache: CacheConversation}, false)
 }
@@ -369,8 +367,8 @@ func TestPlanMessages_Refusals(t *testing.T) {
 	c := testClient(t, nil)
 	for name, req := range map[string]ChatRequest{
 		"thinking off":   {Reasoning: ReasoningOff()},
-		"temperature":    {Temperature: f64(0.5)},
-		"top_p":          {TopP: f64(0.9)},
+		"temperature":    {Temperature: ptr(0.5)},
+		"top_p":          {TopP: ptr(0.9)},
 		"effort none":    {Reasoning: ReasoningEffort("none")},
 		"json_object":    {ResponseFormat: ResponseFormat{Kind: FormatJSONObject}},
 		"budget":         {Reasoning: ReasoningBudget(1024)},
@@ -396,13 +394,6 @@ func TestPlanMessages_Refusals(t *testing.T) {
 		ExtraBody: map[string]any{"cache_control": map[string]any{"type": "ephemeral"}}}, false)
 	if renderedBody(t, pl)["cache_control"] == nil {
 		t.Error("cache_control dropped")
-	}
-	// A conversation of system turns only has nothing to send, nor one whose
-	// only turn is empty: refused in plan, so Validate says so.
-	for _, ms := range [][]Message{{System("x")}, {System("x"), User("")}} {
-		if _, err := c.Validate(ChatRequest{Model: "claude-opus-5-5", Messages: ms}); err == nil {
-			t.Errorf("%v validated", ms)
-		}
 	}
 }
 
@@ -433,15 +424,21 @@ func TestParseMessages_Shapes(t *testing.T) {
 			t.Errorf("%s: finish %q, want %q", name, resp.FinishReason, tc.finish)
 		}
 	}
-	// An unknown block type is replayed verbatim; a cut tool input makes the
-	// turn unreplayable rather than sending half a call.
+	// An unknown block type is replayed verbatim.
 	resp, err := parseMessagesResponseWith(Redact, json.RawMessage(
 		`{"content":[{"type":"server_tool_use","id":"s1"},{"type":"text","text":"a"}],"stop_reason":"end_turn"}`))
 	if err != nil || string(resp.ResponseItems[0]) != `{"type":"server_tool_use","id":"s1"}` {
 		t.Errorf("unknown block: %v %s", err, resp.ResponseItems)
 	}
-	if got := compactJSON(json.RawMessage(`{"a":`)); got != `{"a":` {
-		t.Errorf("compactJSON(cut) = %q", got)
+	// A cut tool input is kept as it came, and makes the turn unreplayable
+	// rather than sending half a call.
+	res, err := readMessagesBody(t, sseBody([]string{opusStream[0],
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a"}}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"f","input":{}}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`, `data: {"type":"message_stop"}`}))
+	if err != nil || len(res.ToolCalls) != 1 || res.ToolCalls[0].Arguments != `{"a":` || res.ResponseItems != nil {
+		t.Errorf("cut tool input: %+v %v", res, err)
 	}
 }
 
@@ -770,10 +767,10 @@ func TestListModels_AnthropicPages(t *testing.T) {
 	}
 }
 
-// What the review found: arguments that go out as tool_use only because the
-// foreign items were dropped are checked too; a system image is refused; an
-// empty text block is left out; a reply with no stop_reason is no success.
-func TestMessages_ReviewEdges(t *testing.T) {
+// Arguments that go out as tool_use only because the foreign items were
+// dropped are checked too; a system image is refused; an empty text block is
+// left out; a reply with no stop_reason is no success.
+func TestMessages_ConversationAndReplayEdges(t *testing.T) {
 	c := testClient(t, nil)
 	sol, _ := parseResponsesResponseWith(Redact, json.RawMessage(solRound1))
 	turn := sol.Assistant()

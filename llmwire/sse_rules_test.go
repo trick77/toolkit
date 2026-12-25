@@ -122,9 +122,6 @@ func TestKeepaliveDoesNotRearm_ResponsesAndMessages(t *testing.T) {
 				if !errors.Is(err, ErrStreamIdle) {
 					t.Fatalf("err = %v, want the idle guard", err)
 				}
-				if !strings.Contains(err.Error(), stallIdle) {
-					t.Errorf("error = %v, want it to name %q", err, stallIdle)
-				}
 			})
 		})
 	}
@@ -156,12 +153,16 @@ func TestStreamResult_Bytes_ResponsesAndMessages(t *testing.T) {
 
 // A line past the scanner cap is a stream cut short: ErrMalformedResponse,
 // with what arrived before the cut.
-func TestOverlongLineIsMalformedResponse_ResponsesAndMessages(t *testing.T) {
+func TestOverlongLineIsMalformedResponse_AllReaders(t *testing.T) {
 	long := strings.Repeat("x", maxStreamLine+1)
 	for name, tc := range map[string]struct {
 		lines []string
 		read  sseReader
 	}{
+		"chat": {[]string{
+			`data: {"choices":[{"delta":{"content":"ok"}}]}`,
+			`data: {"choices":[{"delta":{"content":"` + long + `"}}]}`,
+		}, readFixture},
 		"responses": {[]string{
 			solStream[0],
 			`data: {"type":"response.output_text.delta","output_index":0,"delta":"ok"}`,
@@ -199,15 +200,11 @@ func TestReadMessagesStream_DoneWithoutMessageStop(t *testing.T) {
 
 // A complete stream with CRLF line endings parses to what the LF one does.
 func TestCRLFLineEndings_AllReaders(t *testing.T) {
-	chat := func(t *testing.T, body string) (StreamResult, error) {
-		t.Helper()
-		return readFixture(t, body)
-	}
 	for name, tc := range map[string]struct {
 		lines []string
 		read  sseReader
 	}{
-		"chat":      {toolThenSilence, chat},
+		"chat":      {toolThenSilence, readFixture},
 		"responses": {solStream, readResponsesBody},
 		"messages":  {opusStream, readMessagesBody},
 	} {

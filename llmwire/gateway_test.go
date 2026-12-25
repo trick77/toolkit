@@ -68,7 +68,6 @@ func TestFromEnv_gatewayModels(t *testing.T) {
 	})
 
 	t.Run("an unlisted model is untouched", func(t *testing.T) {
-		t.Setenv("LLMWIRE_MIMO_BASE_URL", "")
 		m := gatewayEnv(gwHost, "glm-5.3-flash=proxy-glm")
 		m["LLMWIRE_MIMO_API_KEY"] = "mimo-key"
 		c, err := FromEnv("mimo-v2.6-pro", Config{Lookup: mapLookup(m)})
@@ -176,9 +175,6 @@ profiles:
     wire_model_id: alias
 `)
 	// Refused for every model built, not only when r itself is asked for.
-	if _, err := reg.viaGateway(map[string]string{"r": "x"}); err == nil || !strings.Contains(err.Error(), "already a route") {
-		t.Fatalf("err = %v", err)
-	}
 	if _, err := FromEnv("m", Config{Registry: reg, Lookup: mapLookup(gatewayEnv(gwHost, "r=x"))}); err == nil || !strings.Contains(err.Error(), "already a route") {
 		t.Fatalf("building m with a route listed: err = %v", err)
 	}

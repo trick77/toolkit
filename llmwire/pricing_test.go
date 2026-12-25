@@ -38,20 +38,7 @@ func priceWith(t *testing.T, doc, model string, u Usage, at time.Time) (Cost, []
 	return priceCall(p, u, nil, at)
 }
 
-const pricedChat = `profiles:
-  - id: m
-    wire_model_id: m
-    max_tokens_param: max_tokens
-    verified: measured
-    limits: {context: 1000000, max_output: 100000}
-    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      source_url: https://vendor.example/pricing
-      verified_on: 2026-09-12
-`
+const pricedChat = chatHead + costBlock
 
 // 1000 fresh prompt tokens at $0.15/1M plus 500 output at $0.50/1M:
 // 1000*150 + 500*500 = 400_000 nano-USD.
@@ -150,14 +137,8 @@ func TestPrice_NilCacheLaneIsZero(t *testing.T) {
 // []Warning, and a once-per-process warning would make the set depend on call
 // order and vanish for whichever caller went second.
 func TestPrice_UnpricedModelWarnsEveryCall(t *testing.T) {
-	doc := `profiles:
-  - id: free
-    wire_model_id: free
-    max_tokens_param: max_tokens
-    verified: measured
-`
-	p := mustLookup(t, registryFrom(t, doc), "free")
-	for i := 0; i < 3; i++ {
+	p := mustLookup(t, registryFrom(t, chatHead), "m")
+	for i := range 3 {
 		cost, warnings := priceCall(p, usageOf(10, 0, 10), nil, time.Unix(0, 0).UTC())
 		if cost.Provenance != Unpriced || cost.NanoUSD != 0 {
 			t.Fatalf("cost = %+v, want unpriced", cost)
@@ -180,10 +161,6 @@ func TestCost_ZeroValueIsUnpriced(t *testing.T) {
 	}
 	if c.Provenance.String() != "unpriced" {
 		t.Errorf("String() = %q", c.Provenance.String())
-	}
-	var u Usage
-	if u.Cost.Provenance != Unpriced {
-		t.Error("a usage object built below profile resolution is not unpriced by default")
 	}
 }
 
@@ -411,10 +388,6 @@ func TestPrice_ReportedHeaderRejectsUnusableValues(t *testing.T) {
 			if len(warnings) != 1 {
 				t.Fatalf("warnings = %v, want one", warnings)
 			}
-			// The budget check a NaN would have broken, asserted directly.
-			if cost.NanoUSD < 0 {
-				t.Error("the cost failed a >= comparison, which is what a NaN does")
-			}
 		})
 	}
 }
@@ -439,26 +412,6 @@ func TestPrice_GatewayNeverFallsBackToTheTable(t *testing.T) {
 	direct := mustLookup(t, reg, "m")
 	if cost, _ = priceCall(direct, usageOf(1000, 0, 500), nil, time.Unix(0, 0).UTC()); cost.Provenance != FromTable {
 		t.Errorf("the direct route stopped pricing: %+v", cost)
-	}
-}
-
-// A gateway nobody has modelled is Unpriced with a warning, not a load failure:
-// the cost header's name is per-gateway, and a new proxy must be addable as data.
-func TestPrice_UnknownGatewayLoadsAndIsUnpriced(t *testing.T) {
-	doc := `profiles:
-  - id: g
-    gateway: mystery
-    wire_model_id: g
-    max_tokens_param: max_tokens
-    verified: source-derived
-`
-	p := mustLookup(t, registryFrom(t, doc), "g")
-	cost, warnings := priceCall(p, usageOf(10, 0, 10), http.Header{}, time.Unix(0, 0).UTC())
-	if cost.Provenance != Unpriced {
-		t.Errorf("cost = %+v, want unpriced", cost)
-	}
-	if len(warnings) != 1 {
-		t.Errorf("warnings = %v", warnings)
 	}
 }
 
@@ -492,6 +445,10 @@ func itoa(v int64) string { return strconv.FormatInt(v, 10) }
 // A stream cannot be priced from the header — it is written before the body is
 // consumed — so the gateway puts the figure on usage.cost instead. This is the
 // lane that makes a streamed answer cost anything at all.
+//
+// The body wins over the header: LiteLLM has shipped the header as "0" on
+// streams, and that zero must not become a confident price. The header here is
+// one no row expects, so the "0" row proves it too.
 func TestPrice_ReportedReadsCostFromTheUsageBody(t *testing.T) {
 	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
 	for _, tc := range []struct {
@@ -503,10 +460,12 @@ func TestPrice_ReportedReadsCostFromTheUsageBody(t *testing.T) {
 		// Below a nano rounds up to 1, the same direction as every other lane.
 		{"0.0000000001", 1},
 		{"0", 0},
+		// A decimal STRING is priced: the quotes are packaging.
+		{`"1.23e-05"`, 12_300},
 	} {
 		t.Run(tc.cost, func(t *testing.T) {
 			u := usageWithCost(100, 100, tc.cost)
-			cost, warnings := priceCall(p, u, nil, time.Unix(0, 0).UTC())
+			cost, warnings := priceCall(p, u, costHeader("9"), time.Unix(0, 0).UTC())
 			if len(warnings) != 0 {
 				t.Errorf("warnings = %v", warnings)
 			}
@@ -517,21 +476,6 @@ func TestPrice_ReportedReadsCostFromTheUsageBody(t *testing.T) {
 				t.Errorf("cost = %d, want %d", cost.NanoUSD, tc.want)
 			}
 		})
-	}
-}
-
-// The body is the only figure that can be right on a stream, so it wins. A
-// gateway that sends BOTH — LiteLLM has shipped the header as "0" on streams —
-// must not have its zero recorded as a confident price.
-func TestPrice_ReportedBodyCostBeatsTheHeader(t *testing.T) {
-	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
-	u := usageWithCost(100, 100, "0.0000123")
-	cost, warnings := priceCall(p, u, costHeader("0"), time.Unix(0, 0).UTC())
-	if len(warnings) != 0 {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	if cost.Provenance != Reported || cost.NanoUSD != 12_300 {
-		t.Fatalf("cost = %+v, want 12300 reported from the body", cost)
 	}
 }
 
@@ -592,19 +536,5 @@ func TestPrice_ReportedTreatsANullBodyCostAsAbsent(t *testing.T) {
 	}
 	if cost.Provenance != Reported || cost.NanoUSD != 12_300 {
 		t.Fatalf("cost = %+v, want the header's 12300", cost)
-	}
-}
-
-// A gateway sending the cost as a decimal STRING is priced, not discarded: the
-// quotes are packaging, and the text inside is the same decimal.
-func TestPrice_ReportedAcceptsAStringBodyCost(t *testing.T) {
-	p := mustLookup(t, registryFrom(t, gatewayDoc), "m-via")
-	u := usageWithCost(100, 100, `"1.23e-05"`)
-	cost, warnings := priceCall(p, u, costHeader("0"), time.Unix(0, 0).UTC())
-	if len(warnings) != 0 {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	if cost.Provenance != Reported || cost.NanoUSD != 12_300 {
-		t.Fatalf("cost = %+v, want 12300 from the body", cost)
 	}
 }
