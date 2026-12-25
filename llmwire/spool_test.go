@@ -40,7 +40,6 @@ func TestSpoolTransport_WritesStatusHeadersAndBody(t *testing.T) {
 	}
 	for stream.Next() {
 	}
-	//nolint:govet // shadow: statement-scoped err, distinct from the outer one
 	if err := stream.Close(); err != nil {
 		t.Fatal(err)
 	}

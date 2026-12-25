@@ -21,31 +21,6 @@ func TestFirstInlineToolName(t *testing.T) {
 	}
 }
 
-func TestInlineToolCallID(t *testing.T) {
-	if got := inlineToolCallID(0); got != "inline_call_1" {
-		t.Fatalf("inlineToolCallID(0) = %q", got)
-	}
-	if got := inlineToolCallID(2); got != "inline_call_3" {
-		t.Fatalf("inlineToolCallID(2) = %q", got)
-	}
-}
-
-func TestParseInlineToolCalls_SingleBlock(t *testing.T) {
-	calls, cleaned := parseInlineToolCalls("<tool_call>\n<function=tavily__tavily_search>\n<parameter=q>colossus forbin project</parameter>\n</function>\n</tool_call>")
-	if len(calls) != 1 {
-		t.Fatalf("calls = %#v, want 1", calls)
-	}
-	if calls[0].Type != "function" || calls[0].Name != "tavily__tavily_search" || calls[0].ID != "inline_call_1" {
-		t.Fatalf("call = %#v", calls[0])
-	}
-	if calls[0].Arguments != `{"q":"colossus forbin project"}` {
-		t.Fatalf("arguments = %q", calls[0].Arguments)
-	}
-	if cleaned != "" {
-		t.Fatalf("cleaned = %q, want empty", cleaned)
-	}
-}
-
 // Verbatim assistant content captured in production, where MiMo emitted two
 // adjacent inline calls instead of native tool_calls.
 func TestParseInlineToolCalls_ProductionCapture(t *testing.T) {
@@ -57,6 +32,11 @@ func TestParseInlineToolCalls_ProductionCapture(t *testing.T) {
 	}
 	if calls[0].ID != "inline_call_1" || calls[1].ID != "inline_call_2" {
 		t.Fatalf("ids = %q, %q", calls[0].ID, calls[1].ID)
+	}
+	for _, call := range calls {
+		if call.Type != "function" || call.Name != "tavily__tavily_search" {
+			t.Fatalf("call = %#v", call)
+		}
 	}
 	if calls[0].Arguments != `{"max_results":"8","q":"Colossus Forbin Project 1970 Eric Braeden Hans Gudegast casting production history visual effects matte paintings"}` {
 		t.Fatalf("call[0] arguments = %q", calls[0].Arguments)

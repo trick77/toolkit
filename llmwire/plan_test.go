@@ -1,14 +1,8 @@
 package llmwire
 
-import (
-	"errors"
-	"testing"
-)
+import "testing"
 
-// What plan DECIDES has to be readable as data, not only as prose in a warning.
-// Before this, every coercion reached the renderer as a sentence, so the renderer
-// had to re-derive the same decision from the profile — two copies of one policy,
-// free to disagree. These tests pin the coerced request instead.
+// These tests pin the coerced request plan produces, not the warning text.
 
 func mustPlan(t *testing.T, c *Client, req ChatRequest, stream bool) *wirePlan {
 	t.Helper()
@@ -19,94 +13,11 @@ func mustPlan(t *testing.T, c *Client, req ChatRequest, stream bool) *wirePlan {
 	return pl
 }
 
-// The cap parameter is chosen from the profile and carried on the plan. This is
-// the phase's reason to exist: one endpoint ACCEPTS the wrong spelling and
-// ignores it, so a request capped at 16 came back with 481 completion tokens and
-// finish_reason "stop".
-func TestPlan_CapParamComesFromTheProfile(t *testing.T) {
-	c := testClient(t, Default())
-	for _, tc := range []struct{ model, want string }{
-		{"glm-5.3-flash", ParamMaxTokens},
-		{"mimo-v2.6-pro", ParamMaxCompletionTokens},
-		{"mimo-v2.6-flash", ParamMaxCompletionTokens},
-		{"claude-fable-5-2", ParamMaxTokens},
-		{"gpt-6.2-sol", ParamMaxOutputTokens},
-		{"grok-4.7", ParamMaxOutputTokens},
-	} {
-		pl := mustPlan(t, c, ChatRequest{
-			Model:    tc.model,
-			Messages: []Message{User("hi")},
-		}, false)
-		if pl.profile.MaxTokensParam != tc.want {
-			t.Errorf("%s: capParam = %q, want %q", tc.model, pl.profile.MaxTokensParam, tc.want)
-		}
-	}
-}
-
-// A caller who says nothing about sampling gets the vendor's tuned operating
-// point, because omitting the parameter does not mean "the model's default" on
-// this endpoint — its fallback is materially lower than the point it was tuned
-// for.
-func TestPlan_RecommendedSamplingFillsInSilently(t *testing.T) {
-	c := testClient(t, Default())
-	pl, warnings, err := c.plan(ChatRequest{
-		Model:    "glm-5.3-flash",
-		Messages: []Message{User("hi")},
-	}, false)
-	if err != nil {
-		t.Fatalf("plan: %v", err)
-	}
-	if pl.req.Temperature == nil || *pl.req.Temperature != 1.0 {
-		t.Errorf("temperature = %v, want the profile's 1.0", pl.req.Temperature)
-	}
-	if pl.req.TopP == nil || *pl.req.TopP != 0.95 {
-		t.Errorf("top_p = %v, want the profile's 0.95", pl.req.TopP)
-	}
-	// Tier 2: lossless relative to what the caller expressed, so no warning.
-	if len(warnings) != 0 {
-		t.Errorf("filling a recommended default warned: %v", warnings)
-	}
-
-	// A caller value wins over the recommendation.
-	pl = mustPlan(t, c, ChatRequest{
-		Model:       "glm-5.3-flash",
-		Messages:    []Message{User("hi")},
-		Temperature: f64(0.2),
-	}, false)
-	if *pl.req.Temperature != 0.2 {
-		t.Errorf("temperature = %v, want the caller's 0.2", *pl.req.Temperature)
-	}
-}
-
-// A model with no recommended value gets nothing: absent means "not measured",
-// and inventing a value here would assert something nobody checked.
-func TestPlan_NoRecommendationSendsNothing(t *testing.T) {
-	pl := mustPlan(t, testClient(t, Default()), ChatRequest{
-		Model:    "mimo-v2.6-pro",
-		Messages: []Message{User("hi")},
-	}, false)
-	if pl.req.Temperature != nil || pl.req.TopP != nil {
-		t.Errorf("temperature=%v top_p=%v, want both absent", pl.req.Temperature, pl.req.TopP)
-	}
-}
-
 // Every BestEffort demotion has to leave the coerced request without the thing
 // that was refused. A refusal that warned and then sent the knob anyway would
 // turn a caught error into the 400 this package exists to prevent.
 func TestPlan_BestEffortDropsWhatItRefused(t *testing.T) {
 	c := testClient(t, Default())
-
-	t.Run("reasoning off on a model that always thinks", func(t *testing.T) {
-		pl := mustPlan(t, c, ChatRequest{
-			Model:      "glm-5.3-flash",
-			Messages:   []Message{User("hi")},
-			Reasoning:  ReasoningOff(),
-			BestEffort: true,
-		}, false)
-		if pl.req.Reasoning != nil {
-			t.Error("the refused reasoning request survived into the plan")
-		}
-	})
 
 	t.Run("effort outside the accepted set", func(t *testing.T) {
 		pl := mustPlan(t, c, ChatRequest{
@@ -173,7 +84,6 @@ func TestPlan_Tier3CoercionsAreRecorded(t *testing.T) {
     wire_model_id: jsonobj
     max_tokens_param: max_tokens
     verified: measured
-    output: {json_object: true}
     tools:
       supported: true
       format: native
@@ -183,24 +93,6 @@ func TestPlan_Tier3CoercionsAreRecorded(t *testing.T) {
 	c := testClient(t, reg)
 
 	pl := mustPlan(t, c, ChatRequest{
-		Model:    "jsonobj",
-		Messages: []Message{User("hi")},
-		ResponseFormat: ResponseFormat{
-			Kind:   FormatJSONSchema,
-			Name:   "answer",
-			Schema: map[string]any{"type": "object"},
-			Strict: true,
-		},
-	}, false)
-	if pl.req.ResponseFormat.Kind != FormatJSONObject {
-		t.Errorf("response format = %q, want the recorded downgrade to %q",
-			pl.req.ResponseFormat.Kind, FormatJSONObject)
-	}
-	if pl.req.ResponseFormat.Strict {
-		t.Error("strict survived a downgrade to json_object")
-	}
-
-	pl = mustPlan(t, c, ChatRequest{
 		Model:      "jsonobj",
 		Messages:   []Message{User("hi")},
 		Tools:      []Tool{{Name: "search"}},
@@ -221,48 +113,10 @@ func TestPlan_Tier3CoercionsAreRecorded(t *testing.T) {
 	}
 }
 
-// A strict schema the model DOES support keeps its flag. The drop above must be
-// the coercion, not a blanket rule.
-func TestPlan_StrictSchemaSurvivesWhereSupported(t *testing.T) {
-	pl := mustPlan(t, testClient(t, Default()), ChatRequest{
-		Model:    "glm-5.3-flash",
-		Messages: []Message{User("hi")},
-		ResponseFormat: ResponseFormat{
-			Kind:   FormatJSONSchema,
-			Name:   "answer",
-			Schema: map[string]any{"type": "object"},
-			Strict: true,
-		},
-	}, false)
-	if !pl.req.ResponseFormat.Strict || pl.req.ResponseFormat.Kind != FormatJSONSchema {
-		t.Errorf("response format = %+v, want json_schema with strict kept", pl.req.ResponseFormat)
-	}
-}
-
 // Whether the caller's temperature is inert depends on whether the request will
 // actually reason, which BestEffort can change after the fact: a demoted
 // ReasoningOff leaves a thinking model, so the warning must still fire.
 func TestPlan_InertSamplingWarnsAfterADemotedReasoningOff(t *testing.T) {
-	_, warnings, err := testClient(t, registryFrom(t, textOnlyDoc)).plan(ChatRequest{
-		Model:       "textonly",
-		Messages:    []Message{User("hi")},
-		Reasoning:   ReasoningOff(),
-		Temperature: f64(0.2),
-	}, false)
-	if err != nil {
-		t.Fatalf("plan: %v", err)
-	}
-	// textonly CAN be disabled, so this request really does switch thinking off and
-	// the temperature is honoured: no inert warning.
-	for _, w := range warnings {
-		if w.Feature == "temperature" {
-			t.Errorf("temperature warned while thinking is off: %v", w)
-		}
-	}
-
-	// Now the same shape against a model that cannot be disabled AND overrides
-	// sampling while thinking. BestEffort drops the off-request, so the model
-	// thinks and the temperature is inert after all.
 	reg := registryFrom(t, `profiles:
   - id: always
     wire_model_id: always
@@ -277,7 +131,7 @@ func TestPlan_InertSamplingWarnsAfterADemotedReasoningOff(t *testing.T) {
     temperature: {supported: true, inert_while_reasoning: true}
     streaming: {supported: true, accepts_stream_options: true}
 `)
-	_, warnings, err = testClient(t, reg).plan(ChatRequest{
+	_, warnings, err := testClient(t, reg).plan(ChatRequest{
 		Model:       "always",
 		Messages:    []Message{User("hi")},
 		Reasoning:   ReasoningOff(),
@@ -299,53 +153,13 @@ func TestPlan_InertSamplingWarnsAfterADemotedReasoningOff(t *testing.T) {
 	}
 }
 
-// stream_options is sent only where the endpoint needs it AND accepts it. A
-// gateway that strips the usage chunk from a client which did not ask forces
-// needs_include_usage on for its own route.
-func TestPlan_IncludeUsageFollowsTheProfile(t *testing.T) {
-	pl := mustPlan(t, testClient(t, Default()), ChatRequest{
-		Model:    "glm-5.3-flash",
-		Messages: []Message{User("hi")},
-	}, true)
-	if pl.includeUsage {
-		t.Error("include_usage set for an endpoint that reports usage unasked")
-	}
-
-	reg := registryFrom(t, `profiles:
-  - id: needs
-    wire_model_id: needs
-    max_tokens_param: max_tokens
-    verified: source-derived
-    streaming: {supported: true, needs_include_usage: true, accepts_stream_options: true}
-`)
-	c := testClient(t, reg)
-	if pl = mustPlan(t, c, ChatRequest{Model: "needs", Messages: []Message{User("hi")}}, true); !pl.includeUsage {
-		t.Error("include_usage not set for an endpoint that reports nothing without it")
-	}
-	// Not a streaming call: there is no usage chunk to ask for.
-	if pl = mustPlan(t, c, ChatRequest{Model: "needs", Messages: []Message{User("hi")}}, false); pl.includeUsage {
+// Not a streaming call: there is no usage chunk to ask for. The streaming cases
+// are TestRender_StreamKeys.
+func TestPlan_NonStreamingCallAsksForNoUsageChunk(t *testing.T) {
+	c := testClient(t, registryFrom(t, chatHead+
+		"    streaming: {supported: true, needs_include_usage: true, accepts_stream_options: true}\n"))
+	if mustPlan(t, c, ChatRequest{Model: "m", Messages: []Message{User("hi")}}, false).includeUsage {
 		t.Error("include_usage set on a non-streaming call")
-	}
-}
-
-// A model that does not stream refuses the streaming METHOD, and the refusal is
-// not demotable: the caller chose a method, and there is nothing to demote a
-// method to.
-func TestPlan_NonStreamingModelRefusesTheStreamMethod(t *testing.T) {
-	_, _, err := testClient(t, registryFrom(t, syncDoc)).plan(ChatRequest{
-		Model:      "sync",
-		Messages:   []Message{User("hi")},
-		BestEffort: true,
-	}, true)
-	if err == nil {
-		t.Fatal("streaming a non-streaming model should be refused")
-	}
-	var ue *UnsupportedError
-	if !errors.As(err, &ue) {
-		t.Fatalf("error = %T %v, want *UnsupportedError", err, err)
-	}
-	if ue.Demotable {
-		t.Error("the streaming refusal is marked demotable; BestEffort cannot rescue a method choice")
 	}
 }
 

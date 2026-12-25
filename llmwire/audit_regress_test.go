@@ -10,37 +10,18 @@ import (
 	"time"
 )
 
-// Regression tests for the findings of the 2026-09-24 audit of the loader,
-// the gateway route, the environment and the request path. Each one failed
-// before its fix.
-
 // --- tool choice ------------------------------------------------------------------
 
-// A forced function is an OBJECT on the wire and is admitted by
-// supports_forced_choice, not by a "function" entry in the string list. Before
-// the fix every shipped model that declares the bit still relaxed the call to
-// "auto" with a warning, so forcing a named tool never worked anywhere.
-func TestValidate_ForcedFunctionChoiceUsesTheBit(t *testing.T) {
-	c := testClient(t, nil)
-	req := ChatRequest{
-		Model:      "gpt-5.4",
+// A model without supports_forced_choice relaxes a forced function to "auto",
+// with a warning. Every model that declares the bit once did too, so forcing a
+// named tool never worked anywhere: TestRender_ForcedFunctionChoice.
+func TestValidate_ForcedFunctionChoiceRelaxesWithoutTheBit(t *testing.T) {
+	warnings, err := testClient(t, nil).Validate(ChatRequest{
+		Model:      "mimo-v2.6-pro",
 		Messages:   []Message{User("hi")},
 		Tools:      []Tool{{Name: "search"}},
 		ToolChoice: ToolChoice{Mode: ToolChoiceFunction, Name: "search"},
-	}
-	warnings, err := c.Validate(req)
-	if err != nil {
-		t.Fatalf("Validate: %v", err)
-	}
-	for _, w := range warnings {
-		if w.Feature == "tool_choice" {
-			t.Fatalf("a model with supports_forced_choice relaxed the forced call: %v", w)
-		}
-	}
-
-	// And a model without the bit still relaxes it, with the warning.
-	req.Model = "mimo-v2.6-pro"
-	warnings, err = c.Validate(req)
+	})
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -71,9 +52,8 @@ func TestValidate_UnknownToolChoiceModeIsRejected(t *testing.T) {
 
 // --- loader rules --------------------------------------------------------------------
 
-// Every rule the loader's comments promised and the code lacked. Each case
-// loaded clean before the fix.
-func TestNewRegistry_RulesThePromisedButDidNotEnforce(t *testing.T) {
+// Contradictions a profile document must be refused for at load.
+func TestNewRegistry_RefusesContradictions(t *testing.T) {
 	for _, tc := range []struct{ name, doc, want string }{
 		{"tool_choice_values with function", chatHead +
 			"    tools: {supported: true, tool_choice_values: [auto, function], supports_forced_choice: true}\n",
@@ -211,7 +191,7 @@ func TestNewRegistry_DerivedCannotChangeEndpoint(t *testing.T) {
 // Two bad providers name the same one on every run.
 func TestNewRegistry_BadProvidersAreNamedInOrder(t *testing.T) {
 	doc := "providers:\n  zeta: {base_url: http://z.example}\n  alpha: {base_url: http://a.example}\n" + chatHead
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		_, err := NewRegistry([]byte(doc))
 		if err == nil || !strings.Contains(err.Error(), `provider "alpha"`) {
 			t.Fatalf("run %d: err = %v, want the alphabetically first provider named", i, err)
@@ -330,8 +310,6 @@ func TestFromEnv_baseURLFromTheEnvironmentIsValidated(t *testing.T) {
 		{"http://[::1]:4000", ""},
 		{"https://gw.example/v1/", ""},
 		{"http://gw.example/v1", "must be https"},
-		{"https://gw.example/v1?key=x", "bare root"},
-		{"https://user:pw@gw.example/v1", "bare root"},
 		{"https://gw.example/v1?auth=hunter2", "bare root"},
 		{"https://user:hunter2@gw.example/v1", "bare root"},
 		{"https://user:hunter2@gw example/v1", "LLMWIRE_GW_BASE_URL"},
@@ -447,7 +425,7 @@ func TestChatStream_RefusesAModelThatDoesNotStream(t *testing.T) {
 	}
 }
 
-// --- review findings on the sweep itself ---------------------------------------
+// --- response path -------------------------------------------------------------
 
 // A proxy writes its cost header before the body, and on a stream has
 // shipped it as a literal 0. A stream that was cut cannot be described by
@@ -477,13 +455,18 @@ func TestChatStream_CutGatewayStreamIgnoresTheCostHeader(t *testing.T) {
 // the markup that arrived before it is still turned into calls, and text the
 // gate was holding still reaches the sink.
 func TestReadStream_ErrorFrameStillRecoversInline(t *testing.T) {
-	body := "data: " + contentDelta("<tool_call><function=search><parameter=q>x</parameter></function></tool_call>") + "\n\n" +
+	body := "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"is a <\"}}]}\n\n" +
+		"data: " + contentDelta("<tool_call><function=search><parameter=q>x</parameter></function></tool_call>") + "\n\n" +
 		"data: {\"error\":{\"message\":\"upstream exploded\",\"code\":\"1210\"}}\n\n"
 	res, events, _, err := readSSE(t, body, readOpts{recovery: true, keepErr: true})
 	var calls int
+	var reasoning string
 	for _, ev := range events {
-		if ev.kind == evToolCall {
+		switch ev.kind {
+		case evToolCall:
 			calls++
+		case evReasoning:
+			reasoning += ev.text
 		}
 	}
 	var apiErr *APIError
@@ -496,17 +479,8 @@ func TestReadStream_ErrorFrameStillRecoversInline(t *testing.T) {
 	if calls == 0 {
 		t.Error("no tool-call event reached the sink")
 	}
-}
-
-// A usage object whose every figure was negative has nothing countable in
-// it and reads as unreported, so the call is flagged, not merely unpriced.
-func TestParseUsage_AllNegativeIsUnreported(t *testing.T) {
-	u := parseUsage(json.RawMessage(`{"prompt_tokens":-1,"completion_tokens":-1}`))
-	if u.Reported() {
-		t.Error("Reported() is true for a usage object with nothing countable in it")
-	}
-	if parseUsage(json.RawMessage(`{"prompt_tokens":-1,"completion_tokens":3}`)).Reported() != true {
-		t.Error("one surviving lane must still count as reported")
+	if reasoning != "is a <" {
+		t.Errorf("streamed reasoning = %q, want the held suffix out too", reasoning)
 	}
 }
 

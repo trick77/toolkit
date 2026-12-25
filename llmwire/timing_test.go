@@ -3,8 +3,8 @@ package llmwire
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -52,46 +52,28 @@ func TestReadStream_TimingSetOnErrorPath(t *testing.T) {
 	}
 }
 
-// Through the real transport the figures must be ordered and bounded below by
-// the delays the server imposed: Headers covers the pause before the status
-// line, FirstData the pause before the first frame, Total the whole body.
-func TestRawStream_TimingOrderedAndBounded(t *testing.T) {
-	const headerDelay, frameGap = 30 * time.Millisecond, 20 * time.Millisecond
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(headerDelay)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		flusher := w.(http.Flusher)
-		flusher.Flush()
-		time.Sleep(frameGap)
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"))
-		flusher.Flush()
-		time.Sleep(frameGap)
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"b\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
-	}))
-	t.Cleanup(srv.Close)
+// Headers covers the pause before the status line, FirstData the one before the
+// first data frame, Total the body up to [DONE]: on both streaming entry points.
+func TestStreams_TimingCoversEachPhase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Now: clientOn would pin the clock.
+		c := bubbleClient(t, sseHandler([]string{
+			": keepalive",
+			`data: {"choices":[{"delta":{"content":"a"}}]}`,
+			stopFrame,
+			doneFrame,
+		}, reply{delay: 30 * time.Millisecond, gap: 20 * time.Millisecond}), Config{Now: time.Now})
+		want := Timing{Headers: 30 * time.Millisecond, FirstData: 50 * time.Millisecond, Total: 90 * time.Millisecond}
 
-	c := New(Config{BaseURL: srv.URL})
-	res, err := c.RawStream(context.Background(), []byte(`{}`), nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	tm := res.Timing
-	// Lower bounds are the server's own delays from start, which the client
-	// cannot undercut; the relative checks are ordering only, since each
-	// reading carries its own scheduling jitter.
-	if tm.Headers < headerDelay {
-		t.Errorf("Headers = %v, want >= %v", tm.Headers, headerDelay)
-	}
-	if tm.FirstData < headerDelay+frameGap {
-		t.Errorf("FirstData = %v, want >= %v", tm.FirstData, headerDelay+frameGap)
-	}
-	if tm.Total < headerDelay+2*frameGap {
-		t.Errorf("Total = %v, want >= %v", tm.Total, headerDelay+2*frameGap)
-	}
-	if tm.FirstData < tm.Headers || tm.Total < tm.FirstData {
-		t.Errorf("Timing = %+v, want Headers <= FirstData <= Total", tm)
-	}
+		res, err := c.RawStream(context.Background(), []byte(`{}`), nil)
+		if err != nil || res.Timing != want {
+			t.Errorf("RawStream: Timing = %+v, err %v, want %+v", res.Timing, err, want)
+		}
+		res, err = collectStream(t, c, hiRequest())
+		if err != nil || res.Timing != want {
+			t.Errorf("ChatStream: Timing = %+v, err %v, want %+v", res.Timing, err, want)
+		}
+	})
 }
 
 // A non-2xx answer is an error, and the result beside it still carries how long
@@ -110,70 +92,36 @@ func TestRawStream_NonOKCarriesHeadersTiming(t *testing.T) {
 	}
 }
 
-func TestChatStream_CollectCarriesTiming(t *testing.T) {
-	srv := sseServer(t, []string{
-		`data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`,
-		`data: [DONE]`,
-	}, reply{gap: 10 * time.Millisecond})
-	c := New(Config{BaseURL: srv.URL, Registry: Default()})
-	s, _, err := c.ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer s.Close()
-	res, err := s.Collect(nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	tm := res.Timing
-	if tm.Headers <= 0 || tm.FirstData < tm.Headers || tm.Total < tm.FirstData {
-		t.Errorf("Timing = %+v, want 0 < Headers <= FirstData <= Total", tm)
-	}
-}
-
 // A non-streaming route withholds headers until the answer is ready, so Headers
 // is the model's whole latency and FirstData has nothing to measure.
 func TestChat_TimingHeadersIsTheAnswerLatency(t *testing.T) {
-	const delay = 30 * time.Millisecond
-	srv := jsonServer(t, http.StatusOK, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
-		reply{delay: delay})
-
-	c := New(Config{BaseURL: srv.URL, Registry: Default()})
-	resp, _, err := c.Chat(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	tm := resp.Timing
-	if tm.Headers < delay {
-		t.Errorf("Headers = %v, want >= %v", tm.Headers, delay)
-	}
-	if tm.Total < tm.Headers {
-		t.Errorf("Total = %v, want >= Headers %v", tm.Total, tm.Headers)
-	}
-	if tm.FirstData != 0 {
-		t.Errorf("FirstData = %v, want 0 on a non-streaming route", tm.FirstData)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 30 * time.Millisecond
+		c := bubbleClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			reply{delay: delay}.preamble(w, "application/json", http.StatusOK)
+			_, _ = w.Write([]byte(goodCompletion))
+		}, Config{Now: time.Now})
+		resp, _, err := c.Chat(context.Background(), hiRequest())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if want := (Timing{Headers: delay, Total: delay}); resp.Timing != want {
+			t.Errorf("Timing = %+v, want %+v", resp.Timing, want)
+		}
+	})
 }
 
-// Two batches, each delayed: the call's Timing is the sum, not the last batch.
+// Two batches, each 1s to the headers and 2s in all on the stepping clock: the
+// call's Timing is the sum, not the last batch.
 func TestEmbed_TimingSumsOverBatches(t *testing.T) {
-	const delay = 20 * time.Millisecond
-	inner, _ := embedServer(t, false)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(delay)
-		inner.Config.Handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-
-	c := New(Config{BaseURL: srv.URL, Registry: Default()})
+	srv, _ := embedServer(t, false)
+	now, _ := stepClock()
+	c := New(Config{BaseURL: srv.URL, Now: now})
 	resp, _, err := c.Embed(context.Background(), EmbedRequest{Model: "text-embedding-3-small", Inputs: inputs(embedBatchSize + 1)})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resp.Timing.Headers < 2*delay {
-		t.Errorf("Headers = %v, want >= %v summed over two batches", resp.Timing.Headers, 2*delay)
-	}
-	if resp.Timing.Total < resp.Timing.Headers {
-		t.Errorf("Total = %v, want >= Headers %v", resp.Timing.Total, resp.Timing.Headers)
+	if resp.Timing.Headers != 2*time.Second || resp.Timing.Total != 4*time.Second {
+		t.Errorf("Timing = %+v, want Headers 2s, Total 4s summed over two batches", resp.Timing)
 	}
 }

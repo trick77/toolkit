@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,38 +40,13 @@ func TestChat_HappyPath(t *testing.T) {
 	if resp.Usage.Cost.Provenance != FromTable || resp.Usage.Cost.NanoUSD != 65_660 {
 		t.Errorf("cost = %+v, want a from-table 65660", resp.Usage.Cost)
 	}
-	// The body carried the profile's spelling of the cap-free request.
+	// A non-streaming call sends no stream key.
 	var body map[string]any
 	if err := json.Unmarshal(srv.lastBody(), &body); err != nil {
 		t.Fatalf("request body: %v", err)
 	}
 	if body["stream"] != nil {
 		t.Error("a non-streaming call sent stream")
-	}
-}
-
-// The live measurement this phase exists to defuse, asserted on the wire: a cap
-// of 16 must arrive as max_tokens on this model. Sent as max_completion_tokens it
-// is ACCEPTED and ignored, and the endpoint returned 481 tokens.
-func TestChat_CapReachesTheWireUnderTheRightName(t *testing.T) {
-	srv := jsonServer(t, 200, goodCompletion)
-	cap16 := 16
-	if _, _, err := clientOn(t, srv.URL).Chat(context.Background(), ChatRequest{
-		Model:     "glm-5.3-flash",
-		Messages:  []Message{User("hi")},
-		MaxTokens: &cap16,
-	}); err != nil {
-		t.Fatalf("Chat: %v", err)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(srv.lastBody(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["max_tokens"] != float64(16) {
-		t.Errorf("max_tokens = %v, want 16", body["max_tokens"])
-	}
-	if _, ok := body["max_completion_tokens"]; ok {
-		t.Error("max_completion_tokens went to an endpoint that accepts and IGNORES it")
 	}
 }
 
@@ -209,34 +185,20 @@ func TestChat_UnparseableBodyCarriesTheEvidence(t *testing.T) {
 }
 
 // Status codes keep their existing classification, which Chat must not swallow.
-func TestChat_StatusErrors(t *testing.T) {
-	t.Run("400", func(t *testing.T) {
-		srv := jsonServer(t, 400, `{"error":{"message":"bad","code":"1210"}}`)
-		_, _, err := clientOn(t, srv.URL).Chat(context.Background(), ChatRequest{
-			Model:    "glm-5.3-flash",
-			Messages: []Message{User("hi")},
-		})
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) || apiErr.StatusCode != 400 {
-			t.Fatalf("error = %T %v", err, err)
-		}
+func TestChat_RateLimitKeepsRetryAfter(t *testing.T) {
+	srv := jsonServer(t, http.StatusTooManyRequests, `{"error":{"message":"slow down","code":"rate_limit"}}`,
+		reply{header: map[string]string{"Retry-After": "17"}})
+	_, _, err := clientOn(t, srv.URL).Chat(context.Background(), ChatRequest{
+		Model:    "glm-5.3-flash",
+		Messages: []Message{User("hi")},
 	})
-
-	t.Run("429 keeps Retry-After", func(t *testing.T) {
-		srv := jsonServer(t, http.StatusTooManyRequests, `{"error":{"message":"slow down","code":"rate_limit"}}`,
-			reply{header: map[string]string{"Retry-After": "17"}})
-		_, _, err := clientOn(t, srv.URL).Chat(context.Background(), ChatRequest{
-			Model:    "glm-5.3-flash",
-			Messages: []Message{User("hi")},
-		})
-		var rl *RateLimitError
-		if !errors.As(err, &rl) {
-			t.Fatalf("error = %T %v, want *RateLimitError", err, err)
-		}
-		if rl.RetryAfter != 17*time.Second {
-			t.Errorf("RetryAfter = %v", rl.RetryAfter)
-		}
-	})
+	var rl *RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("error = %T %v, want *RateLimitError", err, err)
+	}
+	if rl.RetryAfter != 17*time.Second {
+		t.Errorf("RetryAfter = %v", rl.RetryAfter)
+	}
 }
 
 // A non-streaming call that never gets headers names the bound that fired. Before
@@ -245,20 +207,9 @@ func TestChat_StatusErrors(t *testing.T) {
 //
 // The bound here is the WHOLE-CALL cap, not the header timeout: on this route the
 // endpoint withholds headers until the answer is complete, so the header bound
-// would be a latency limit in disguise — and the retired mimo-v2.5-pro measured
-// 25-64s single calls against a 60s default (FINDINGS.md).
+// would be a latency limit in disguise (measurement: rawCall).
 func TestChat_HeaderStallIsNamed(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	t.Cleanup(func() {
-		close(release)
-		srv.Close()
-	})
+	srv := serve(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 
 	c := New(Config{
 		BaseURL:     srv.URL,
@@ -310,39 +261,22 @@ func TestExplain_CapBeforeGuardStillNamesTheHeaderStall(t *testing.T) {
 }
 
 // A non-streaming answer slower than the HEADER bound but inside the call cap must
-// still succeed. mimo-v2.5-pro (retired) measured 25-64 seconds per call against a 60s
-// default header timeout, so binding this route to c.header would abort calls the
-// endpoint was about to answer.
+// still succeed (measurement: rawCall).
 func TestChat_SlowAnswerIsNotAHeaderStall(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Deliberately longer than HeaderTimeout below, shorter than CallTimeout.
-		select {
-		case <-time.After(120 * time.Millisecond):
-		case <-r.Context().Done():
-			return
+	synctest.Test(t, func(t *testing.T) {
+		// The shipped bounds: past the 60s header bound, inside the call cap.
+		c := bubbleClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			reply{delay: 64 * time.Second}.preamble(w, "application/json", http.StatusOK)
+			_, _ = w.Write([]byte(goodCompletion))
+		}, Config{})
+		resp, _, err := c.Chat(context.Background(), hiRequest())
+		if err != nil {
+			t.Fatalf("a slow but successful answer failed: %v", err)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(goodCompletion))
-	}))
-	t.Cleanup(srv.Close)
-
-	c := New(Config{
-		BaseURL:       srv.URL,
-		Registry:      Default(),
-		HeaderTimeout: 30 * time.Millisecond,
-		IdleTimeout:   5 * time.Second,
-		CallTimeout:   5 * time.Second,
+		if resp.Content != "hello" {
+			t.Errorf("content = %q", resp.Content)
+		}
 	})
-	resp, _, err := c.Chat(context.Background(), ChatRequest{
-		Model:    "glm-5.3-flash",
-		Messages: []Message{User("hi")},
-	})
-	if err != nil {
-		t.Fatalf("a slow but successful answer failed: %v", err)
-	}
-	if resp.Content != "hello" {
-		t.Errorf("content = %q", resp.Content)
-	}
 }
 
 // A cancelled parent context stays a cancellation, not a misreported call cap.

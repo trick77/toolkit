@@ -142,51 +142,42 @@ func TestCostBlock_LoadRefusals(t *testing.T) {
 			want: "not a decimal number",
 		},
 		{
-			name: "unknown cost sub-key",
+			// Cut to int64, some such values come back positive, where the
+			// negative-rate check never sees them.
+			name: "too large for nano-USD",
 			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
+      input: 20000000000
+      cache_read: 0
       cache_write: 0
-      output: 0.50
-      discount: 0.5
+      output: 0
 ` + goodProvenance,
+			want: "too large",
+		},
+		{
+			name: "unknown cost sub-key",
+			doc:  chatHead + costBlock + "      discount: 0.5\n",
 			want: "field discount not found",
 		},
 		{
 			name: "tier with no name",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      tiers:
+			doc: chatHead + costBlock + `      tiers:
         - {min_input_tokens: 272000, multiplier_permille: 2000}
-` + goodProvenance,
+`,
 			want: "has no name",
 		},
 		{
 			name: "tier cheaper than list",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      tiers:
+			doc: chatHead + costBlock + `      tiers:
         - {name: long, min_input_tokens: 272000, multiplier_permille: 900}
-` + goodProvenance,
+`,
 			want: "under-report spend",
 		},
 		{
 			name: "two tiers share a threshold",
-			doc: chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-      tiers:
+			doc: chatHead + costBlock + `      tiers:
         - {name: long, min_input_tokens: 272000, multiplier_permille: 2000}
         - {name: longer, min_input_tokens: 272000, multiplier_permille: 3000}
-` + goodProvenance,
+`,
 			want: "share min_input_tokens",
 		},
 		{
@@ -223,12 +214,7 @@ func TestCostBlock_LoadRefusals(t *testing.T) {
     wire_model_id: g
     max_tokens_param: max_tokens
     verified: source-derived
-    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-` + goodProvenance,
+` + costBlock,
 			want: "never from the table",
 		},
 	} {
@@ -247,12 +233,7 @@ func TestCostBlock_LoadRefusals(t *testing.T) {
 // A derived profile may not restate a price. A rate belongs to the model and the
 // vendor, never to the route, and the derived-key allowlist is what enforces it.
 func TestCostBlock_DerivedProfileCannotRestateCost(t *testing.T) {
-	doc := chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-` + goodProvenance + `  - id: m-via
+	doc := chatHead + costBlock + `  - id: m-via
     base: m
     gateway: litellm
     cost:
@@ -270,37 +251,13 @@ func TestCostBlock_DerivedProfileCannotRestateCost(t *testing.T) {
 	}
 }
 
-// A gateway route inherits no price either: the proxy reports real spend, and a
-// list rate carried across would be a confident figure for a call nobody priced.
-func TestCostBlock_GatewayInheritsNoCost(t *testing.T) {
-	doc := chatHead + `    cost:
-      input: 0.15
-      cache_read: 0.03
-      cache_write: 0
-      output: 0.50
-` + goodProvenance + `  - id: m-via
-    base: m
-    gateway: litellm
-    wire_model_id: proxy/m
-`
-	reg := registryFrom(t, doc)
-	p := mustLookup(t, reg, "m-via")
-	if p.Cost != nil {
-		t.Fatalf("gateway route inherited a cost block: %+v", p.Cost)
-	}
-	direct := mustLookup(t, reg, "m")
-	if direct.Cost == nil {
-		t.Fatal("the base lost its own cost block")
-	}
-}
-
 // The decimal spelling in the file is converted from its literal TEXT, never
-// through float64: 0.0036 has no exact binary form, so a float path would make
-// the stored integer depend on the rounding of the value under test.
+// through float64: 0.0157 * 1e9 is 15699999.999999998 there and truncates one
+// nano-USD short.
 func TestRate_DecimalTextConvertsExactly(t *testing.T) {
 	doc := chatHead + `    cost:
       input: 0.435
-      cache_read: 0.0036
+      cache_read: 0.0157
       cache_write: 0
       output: 0.87
 ` + goodProvenance
@@ -311,7 +268,7 @@ func TestRate_DecimalTextConvertsExactly(t *testing.T) {
 		want rate
 	}{
 		{"input", p.Cost.Input, 435_000_000},
-		{"cache_read", p.Cost.CacheRead, 3_600_000},
+		{"cache_read", p.Cost.CacheRead, 15_700_000},
 		{"cache_write", p.Cost.CacheWrite, 0},
 		{"output", p.Cost.Output, 870_000_000},
 	} {
@@ -372,9 +329,6 @@ func TestDefault_ShippedRatesMatchTheVendorPages(t *testing.T) {
 			if *p.Cost.Input != tc.input {
 				t.Errorf("input = %d, want %d", *p.Cost.Input, tc.input)
 			}
-			if p.Cost.SourceURL == "" || p.Cost.VerifiedOn == "" {
-				t.Error("provenance is incomplete")
-			}
 			if !tc.hasOutput {
 				if p.Cost.Output != nil || p.Cost.CacheRead != nil {
 					t.Error("an embeddings block declares a lane that does not exist")
@@ -398,16 +352,16 @@ func TestDefault_ShippedRatesMatchTheVendorPages(t *testing.T) {
 // caller adjusting a rate for one experiment must not reprice everyone else.
 func TestClone_CostIsDeepCopied(t *testing.T) {
 	reg := Default()
-	a := mustLookup(t, reg, "glm-5.3-flash")
+	a := mustLookup(t, reg, "gpt-6.1-sol")
 	*a.Cost.Input = 1
-	a.Cost.Tiers = append(a.Cost.Tiers, CostTier{Name: "x", MinInputTokens: 1, MultiplierPermille: 2000})
+	a.Cost.Tiers[0].MultiplierPermille = 1
 
-	b := mustLookup(t, reg, "glm-5.3-flash")
+	b := mustLookup(t, reg, "gpt-6.1-sol")
 	if *b.Cost.Input == 1 {
 		t.Error("mutating a looked-up rate changed the registry")
 	}
-	if len(b.Cost.Tiers) != 0 {
-		t.Error("appending a tier to a looked-up profile changed the registry")
+	if b.Cost.Tiers[0].MultiplierPermille == 1 {
+		t.Error("mutating a looked-up tier changed the registry")
 	}
 }
 

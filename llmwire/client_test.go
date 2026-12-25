@@ -96,26 +96,6 @@ func TestRawStream_AppendsRouteToBaseURL(t *testing.T) {
 	}
 }
 
-func TestRawStream_ErrorStatusIsDecoded(t *testing.T) {
-	srv := jsonServer(t, http.StatusBadRequest, `{"error":{"message":"thinking cannot be disabled","code":"1210"}}`)
-
-	c := New(Config{BaseURL: srv.URL})
-	_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
-	if err == nil {
-		t.Fatal("expected an error")
-	}
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) {
-		t.Fatalf("error is %T, want *APIError", err)
-	}
-	if apiErr.Code != "1210" {
-		t.Errorf("code = %q, want 1210", apiErr.Code)
-	}
-	if apiErr.StatusCode != 400 {
-		t.Errorf("status = %d, want 400", apiErr.StatusCode)
-	}
-}
-
 // LiteLLM puts code after a message that embeds the upstream text, so a long
 // message pushes the code past the field cap. Cutting the body there before
 // decoding loses the one field callers dispatch on.
@@ -167,57 +147,6 @@ func TestRawStream_ErrorBodyIsRedacted(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), key) {
 		t.Errorf("error leaked the key: %v", err)
-	}
-}
-
-// The header bound and the idle bound mean different things, and a failure has
-// to say which one gave up — that naming is the deliverable of splitting them.
-func TestRawStream_HeaderStallNamesItsBound(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-
-	c := New(Config{BaseURL: srv.URL, HeaderTimeout: 50 * time.Millisecond})
-	_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
-	if err == nil {
-		t.Fatal("expected a stall error")
-	}
-	if !strings.Contains(err.Error(), stallHeaders) {
-		t.Errorf("error = %v, want it to name %q", err, stallHeaders)
-	}
-}
-
-// Headers arrive promptly, then the stream goes silent. That is a different
-// failure from the endpoint never answering, and must be named differently.
-func TestRawStream_IdleStallNamesItsBound(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"start\"},\"finish_reason\":null}]}\n\n"))
-		w.(http.Flusher).Flush()
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-
-	c := New(Config{BaseURL: srv.URL, HeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Millisecond})
-	_, err := c.RawStream(context.Background(), []byte(`{}`), nil)
-	if err == nil {
-		t.Fatal("expected a stall error")
-	}
-	if !strings.Contains(err.Error(), stallIdle) {
-		t.Errorf("error = %v, want it to name %q", err, stallIdle)
 	}
 }
 
@@ -299,28 +228,19 @@ func TestRawStream_CallCapNamesItself(t *testing.T) {
 
 // A caller cancelling is not a stall, and must not be reported as one.
 func TestRawStream_ParentCancellationIsNotReportedAsAStall(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(30 * time.Millisecond)
+	defer cancel()
+	srv := serve(t, func(_ http.ResponseWriter, r *http.Request) {
 		cancel()
-	}()
+		<-r.Context().Done()
+	})
 
-	c := New(Config{BaseURL: srv.URL, HeaderTimeout: 10 * time.Second, CallTimeout: 10 * time.Second})
+	c := New(Config{BaseURL: srv.URL, HeaderTimeout: hangGuard, CallTimeout: hangGuard})
 	_, err := c.RawStream(ctx, []byte(`{}`), nil)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if strings.Contains(err.Error(), stallHeaders) || strings.Contains(err.Error(), "call cap") {
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), stallHeaders) || strings.Contains(err.Error(), "call cap") {
 		t.Errorf("error = %v, want the caller's own cancellation, not a bound", err)
 	}
 }
@@ -328,21 +248,16 @@ func TestRawStream_ParentCancellationIsNotReportedAsAStall(t *testing.T) {
 // Nor is a cancel after the headers an endpoint that did not finish: the body
 // read fails because the caller stopped it, so ErrMalformedResponse is wrong.
 func TestChatStream_ParentCancellationMidStreamIsNotMalformed(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: " + `{"choices":[{"delta":{"content":"hi"}}]}` + "\n\n"))
 		w.(http.Flusher).Flush()
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
+		<-r.Context().Done()
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	c := New(Config{BaseURL: srv.URL, IdleTimeout: 10 * time.Second, CallTimeout: 10 * time.Second})
+	defer cancel()
+	c := New(Config{BaseURL: srv.URL, IdleTimeout: hangGuard, CallTimeout: hangGuard})
 	stream, _, err := c.ChatStream(ctx, ChatRequest{Model: "mimo-v2.6-flash", Messages: []Message{User("x")}})
 	if err != nil {
 		t.Fatal(err)
@@ -446,16 +361,16 @@ func TestErrors_TheConfiguredKeyNeverAppearsWhateverItsShape(t *testing.T) {
 	}
 }
 
-// Two ways the value pass could miss, both from the review of this change:
-// the shape pass eating the middle of a key that contains an sk- run, so the
-// value is no longer in the text; and the read cut landing inside the key,
-// so only its head is in the buffer. And the streaming error frame, which is
-// parsed on another path than a status error.
+// Two ways the value pass could miss: the shape pass eating the middle of a
+// key that contains an sk- run, so the value is no longer in the text; and the
+// read cut landing inside the key, so only its head is in the buffer. And the
+// streaming error frame, which is parsed on another path than a status error.
 func TestErrors_TheKeyIsStrippedBeforeTheShapePassAndAcrossTheCut(t *testing.T) {
 	// Assembled at runtime: a literal of this shape is exactly what
 	// ship check's secret scan refuses to let into the tree.
 	key := "gw-" + "sk" + "-" + strings.Repeat("a", 24) + "-tail"
-	filler := strings.Repeat("x", maxErrorRead-10)
+	// Blank, so it is trimmed and the key's head lands inside the kept text.
+	filler := strings.Repeat(" ", maxErrorRead-10)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch {

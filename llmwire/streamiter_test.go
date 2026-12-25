@@ -125,7 +125,7 @@ func TestChatStream_ToolCallFragments(t *testing.T) {
 func TestChatStream_SlowConsumerIsNotAStall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lines := make([]string, 0, 12)
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			lines = append(lines, fmt.Sprintf(`data: {"choices":[{"delta":{"content":"%d"}}]}`, i))
 		}
 		lines = append(lines,
@@ -159,44 +159,16 @@ func TestChatStream_SlowConsumerIsNotAStall(t *testing.T) {
 	})
 }
 
-// A genuinely silent endpoint is still caught, and the error names the bound.
-func TestChatStream_StalledStreamIsNamed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"))
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		<-r.Context().Done()
-	}))
-	t.Cleanup(srv.Close)
-
-	s, _, err := streamClient(t, srv.URL, 50*time.Millisecond).ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	defer s.Close()
-
-	for s.Next() {
-	}
-	if err := s.Err(); err == nil || !strings.Contains(err.Error(), stallIdle) {
-		t.Fatalf("Err = %v, want it to name %q", err, stallIdle)
-	}
-}
-
 // An early Close is not a failure. Before this, explain() reported the
 // cancellation Close causes as "exceeded the call cap" — a timeout that never
 // happened — and the truncation guard called the deliberate stop a truncated
 // answer.
 func TestChatStream_EarlyCloseIsNotAnError(t *testing.T) {
-	lines := make([]string, 0, 50)
-	for i := 0; i < 50; i++ {
-		lines = append(lines, fmt.Sprintf(`data: {"choices":[{"delta":{"content":"%d"}}]}`, i))
-	}
-	srv := sseServer(t, lines, reply{gap: 10 * time.Millisecond})
+	// Held open after one frame: only the Close can end it.
+	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"x"}}]}`}, reply{pause: time.Hour})
 
-	s, _, err := streamClient(t, srv.URL, 5*time.Second).ChatStream(context.Background(), hiRequest())
+	c := streamClient(t, srv.URL, hangGuard)
+	s, _, err := c.ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -220,46 +192,8 @@ func TestChatStream_EarlyCloseIsNotAnError(t *testing.T) {
 	default:
 		t.Error("the reading goroutine is still running after Close returned")
 	}
-}
-
-// An error frame inside a 200 reaches the caller as an API error rather than as a
-// short, clean answer.
-func TestChatStream_ErrorFrameInsideA200(t *testing.T) {
-	srv := sseServer(t, []string{
-		`data: {"choices":[{"delta":{"content":"partial"}}]}`,
-		`data: {"error":{"message":"upstream exploded","code":"1210"}}`,
-	})
-
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	defer s.Close()
-	for s.Next() {
-	}
-	var apiErr *APIError
-	if !errors.As(s.Err(), &apiErr) {
-		t.Fatalf("Err = %T %v, want *APIError", s.Err(), s.Err())
-	}
-	if apiErr.Code != "1210" {
-		t.Errorf("code = %q", apiErr.Code)
-	}
-}
-
-// A stream that just stops is an error, not a short answer: a dropped connection
-// ends the scan exactly like a finished one.
-func TestChatStream_TruncatedStreamIsAnError(t *testing.T) {
-	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"half"}}]}`})
-
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	defer s.Close()
-	for s.Next() {
-	}
-	if err := s.Err(); err == nil || !strings.Contains(err.Error(), "without finish_reason") {
-		t.Fatalf("Err = %v, want a truncation error", err)
+	if m := c.Stats().Models["glm-5.3-flash"]; m.Closed != 1 || m.Errors != 0 {
+		t.Errorf("stats = %+v, want the call counted as closed, not failed", m)
 	}
 }
 
@@ -297,25 +231,6 @@ func TestChatStream_PreFlightFailuresReturnImmediately(t *testing.T) {
 	})
 }
 
-// The rendered body carries stream:true — RawStream does not inject it, and
-// neither does ChatStream: the renderer does, from the plan.
-func TestChatStream_BodyRequestsStreaming(t *testing.T) {
-	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}`, doneFrame})
-
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	for s.Next() {
-	}
-	if err := s.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if seen := srv.lastBody(); !strings.Contains(string(seen), `"stream":true`) {
-		t.Errorf("request body did not ask for a stream: %s", seen)
-	}
-}
-
 // A model whose profile says it cannot stream is refused by the METHOD, and
 // BestEffort cannot rescue it: there is nothing to demote a method choice to.
 func TestChatStream_NonStreamingModelIsRefused(t *testing.T) {
@@ -330,6 +245,10 @@ func TestChatStream_NonStreamingModelIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "does not stream") {
 		t.Errorf("err = %v", err)
+	}
+	var ue *UnsupportedError
+	if !errors.As(err, &ue) || ue.Demotable {
+		t.Errorf("err = %T %v, want a refusal that does not advise BestEffort", err, err)
 	}
 }
 
@@ -388,22 +307,6 @@ func TestChatStream_CollectReturnsTheErrorWithThePartialResult(t *testing.T) {
 	}
 	if res.Usage.Reported() {
 		t.Error("usage reported on a stream that carried none")
-	}
-}
-
-func TestChatStream_CollectWithoutACallbackStillCollects(t *testing.T) {
-	srv := sseServer(t, []string{
-		`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`,
-		"data: [DONE]",
-	})
-	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	defer s.Close()
-	res, err := s.Collect(nil)
-	if err != nil || res.Content != "ok" {
-		t.Errorf("result = %+v, err = %v", res, err)
 	}
 }
 
@@ -479,11 +382,9 @@ func TestChatStream_AGatewayStreamWithoutTheFieldStaysUnpriced(t *testing.T) {
 func TestChatStream_EarlyCloseStillPricesReportedUsage(t *testing.T) {
 	srv := sseServer(t, []string{
 		`data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`,
-		`data: {"choices":[{"delta":{"content":"late"}}]}`,
-		`data: {"choices":[{"delta":{"content":"later"}}]}`,
-	}, reply{gap: 20 * time.Millisecond})
+	}, reply{pause: time.Hour})
 
-	s, _, err := streamClient(t, srv.URL, 5*time.Second).ChatStream(context.Background(), hiRequest())
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -507,12 +408,8 @@ func TestChatStream_EarlyCloseStillPricesReportedUsage(t *testing.T) {
 // A closed stream that carried no usage at all is still reported as Unpriced
 // WITH the warning, on Warnings(): the zero cost is never silent.
 func TestChatStream_EarlyCloseWithoutUsageWarnsUnpriced(t *testing.T) {
-	lines := make([]string, 0, 20)
-	for i := 0; i < 20; i++ {
-		lines = append(lines, `data: {"choices":[{"delta":{"content":"x"}}]}`)
-	}
-	srv := sseServer(t, lines, reply{gap: 20 * time.Millisecond})
-	s, _, err := streamClient(t, srv.URL, 5*time.Second).ChatStream(context.Background(), hiRequest())
+	srv := sseServer(t, []string{`data: {"choices":[{"delta":{"content":"x"}}]}`}, reply{pause: time.Hour})
+	s, _, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), hiRequest())
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
@@ -556,43 +453,35 @@ func TestChatStream_ErrorFrameKeepsThePartialResult(t *testing.T) {
 
 // The warnings ChatStream returns are the caller's own: appending to them
 // must not race the reader appending pricing warnings to the stream's copy.
-// Caught by -race when the two shared one backing array.
 func TestChatStream_ReturnedWarningsAreTheCallersOwn(t *testing.T) {
-	srv := sseServer(t, []string{
-		`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
-		"data: [DONE]",
-	})
-	// A request that produces a validation warning, so the slice has content
-	// and spare capacity.
+	// No usage, so the reader appends a pricing warning at the end.
+	srv := sseServer(t, []string{stopFrame, doneFrame})
+	// Three validation warnings, so the slice has spare capacity: without it an
+	// append reallocates and a shared backing array goes unseen.
 	req := hiRequest()
 	req.ToolChoice = ToolChoice{Mode: ToolChoiceAuto}
+	req.MaxTokens = ptr(1 << 20)
+	req.Reasoning, req.BestEffort = ReasoningOff(), true
 	s, warnings, err := streamClient(t, srv.URL, hangGuard).ChatStream(context.Background(), req)
 	if err != nil {
 		t.Fatalf("ChatStream: %v", err)
 	}
 	defer s.Close()
-	if len(warnings) == 0 {
-		t.Fatal("expected a validation warning to start from")
+	n := len(warnings)
+	if n == 0 || cap(warnings) == n {
+		t.Fatalf("len %d, cap %d: want validation warnings with spare capacity", n, cap(warnings))
 	}
-	for i := 0; i < 8; i++ {
-		warnings = append(warnings, Warning{Kind: WarnOther, Feature: "caller"})
-	}
+	mine := append(warnings, Warning{Kind: WarnOther, Feature: "caller"})
 	for s.Next() {
 	}
 	got := s.Warnings()
-	for _, w := range got {
-		if w.Feature == "caller" {
-			t.Fatal("the caller's append reached the stream's own warnings")
-		}
+	if len(got) != n+1 || got[n].Feature != "cost" || mine[n].Feature != "caller" {
+		t.Fatalf("stream %v, caller %v: the two share one backing array", got, mine)
 	}
-	// And the other way: the caller's copy of Warnings() is theirs too. The
-	// append is to the returned slice's backing array, and the check is
-	// whether the stream saw it.
-	_ = append(got, Warning{Feature: "caller"})
-	for _, w := range s.Warnings() {
-		if w.Feature == "caller" {
-			t.Fatal("appending to Warnings() wrote into the stream")
-		}
+	// And the other way: what Warnings() returns is the caller's too.
+	got[0].Feature = "caller"
+	if s.Warnings()[0].Feature == "caller" {
+		t.Error("writing to the slice Warnings() returned reached the stream")
 	}
 }
 

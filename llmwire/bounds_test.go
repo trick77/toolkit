@@ -17,24 +17,12 @@ var toolThenSilence = []string{
 	`data: [DONE]`,
 }
 
-func drain(t *testing.T, c *Client, req ChatRequest) (StreamResult, error) {
-	t.Helper()
-	stream, _, err := c.ChatStream(context.Background(), req)
-	if err != nil {
-		t.Fatalf("ChatStream: %v", err)
-	}
-	defer stream.Close()
-	for stream.Next() {
-	}
-	return stream.Result(), stream.Err()
-}
-
 // The silence after the tool name trips the idle guard without the per-request
 // bound and passes with it.
 func TestToolCallIdleTimeout_WidensAfterFirstFragment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		silence := reply{pauseAfter: 1, pause: 1500 * time.Millisecond}
-		_, err := drain(t, bubbleStream(t, 500*time.Millisecond, toolThenSilence, silence), hiRequest())
+		_, err := collectStream(t, bubbleStream(t, 500*time.Millisecond, toolThenSilence, silence), hiRequest())
 		if !errors.Is(err, ErrStreamIdle) {
 			t.Fatalf("without the bound: err = %v, want ErrStreamIdle", err)
 		}
@@ -44,7 +32,7 @@ func TestToolCallIdleTimeout_WidensAfterFirstFragment(t *testing.T) {
 
 		req := hiRequest()
 		req.ToolCallIdleTimeout = 10 * time.Second
-		res, err := drain(t, bubbleStream(t, 500*time.Millisecond, toolThenSilence, silence), req)
+		res, err := collectStream(t, bubbleStream(t, 500*time.Millisecond, toolThenSilence, silence), req)
 		if err != nil {
 			t.Fatalf("with the bound: %v", err)
 		}
@@ -61,7 +49,7 @@ func TestToolCallIdleTimeout_DoesNotWidenBeforeAToolCall(t *testing.T) {
 		c := bubbleStream(t, 500*time.Millisecond, toolThenSilence, reply{pauseAfter: 0, pause: time.Minute})
 		req := hiRequest()
 		req.ToolCallIdleTimeout = 10 * time.Second
-		_, err := drain(t, c, req)
+		_, err := collectStream(t, c, req)
 		if !errors.Is(err, ErrStreamIdle) {
 			t.Fatalf("err = %v, want ErrStreamIdle", err)
 		}
@@ -83,7 +71,7 @@ func TestToolCallIdleTimeout_WidensOnInlineMarker(t *testing.T) {
 		}
 		c := bubbleStream(t, 500*time.Millisecond, lines, reply{pauseAfter: 0, pause: 1500 * time.Millisecond})
 		req := ChatRequest{Model: "mimo-v2.6-pro", Messages: []Message{User("hi")}, ToolCallIdleTimeout: 10 * time.Second}
-		res, err := drain(t, c, req)
+		res, err := collectStream(t, c, req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,12 +93,12 @@ func TestBoundSentinels(t *testing.T) {
 
 		// The whole call outruns its cap while frames keep arriving.
 		lines := make([]string, 0, 200)
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			lines = append(lines, `data: {"choices":[{"delta":{"content":"."}}]}`)
 		}
 		c = bubbleClient(t, sseHandler(lines, reply{gap: 5 * time.Millisecond}),
 			Config{HeaderTimeout: time.Second, IdleTimeout: time.Second, CallTimeout: 80 * time.Millisecond})
-		_, err = drain(t, c, hiRequest())
+		_, err = collectStream(t, c, hiRequest())
 		if !errors.Is(err, ErrCallCap) || !strings.Contains(err.Error(), "exceeded the 80ms call cap") {
 			t.Fatalf("cap: err = %v", err)
 		}
@@ -145,54 +133,22 @@ func TestStreamResult_TimingMetrics(t *testing.T) {
 		`data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}`,
 		`data: [DONE]`,
 	}
-	// The pause after the first data frame starts once the client has read it: a
-	// client the machine holds up would otherwise see a shorter one.
-	resume := make(chan struct{})
-	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		for i, line := range lines {
-			if i == 2 {
-				select {
-				case <-resume:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			_, _ = w.Write([]byte(line + "\n\n"))
-			_ = http.NewResponseController(w).Flush()
+	synctest.Test(t, func(t *testing.T) {
+		// Now: clientOn would pin the clock, and every figure would be zero.
+		c := bubbleClient(t, sseHandler(lines, reply{delay: 10 * time.Millisecond, pauseAfter: 1, pause: 120 * time.Millisecond}),
+			Config{IdleTimeout: hangGuard, Now: time.Now})
+		res, err := collectStream(t, c, hiRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Timing.FirstData != 10*time.Millisecond {
+			t.Errorf("Timing.FirstData = %v, want 10ms", res.Timing.FirstData)
+		}
+		if res.MaxDataGap != 120*time.Millisecond || res.MaxCommentGap != 120*time.Millisecond {
+			t.Errorf("MaxDataGap = %v, MaxCommentGap = %v, want the 120ms pause in both", res.MaxDataGap, res.MaxCommentGap)
+		}
+		if want := int64(len(strings.Join(lines, ""))); res.Bytes != want {
+			t.Errorf("Bytes = %d, want %d", res.Bytes, want)
 		}
 	})
-	// Not streamClient: that pins the clock for pricing, and the timing figures
-	// share it.
-	c := New(Config{BaseURL: srv.URL, IdleTimeout: hangGuard})
-	start := time.Now()
-	stream, _, err := c.ChatStream(context.Background(), hiRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
-	if !stream.Next() {
-		t.Fatalf("no first event: %v", stream.Err())
-	}
-	firstSeen := time.Since(start)
-	time.Sleep(120 * time.Millisecond)
-	close(resume)
-	for stream.Next() {
-	}
-	if err := stream.Err(); err != nil {
-		t.Fatal(err)
-	}
-	res := stream.Result()
-	if res.Timing.FirstData <= 0 || res.Timing.FirstData > firstSeen {
-		t.Errorf("Timing.FirstData = %v, want it positive and within the %v the first event took", res.Timing.FirstData, firstSeen)
-	}
-	if res.MaxDataGap < 120*time.Millisecond {
-		t.Errorf("MaxDataGap = %v, want at least the 120ms pause", res.MaxDataGap)
-	}
-	if res.MaxCommentGap < 120*time.Millisecond {
-		t.Errorf("MaxCommentGap = %v, want at least the 120ms pause", res.MaxCommentGap)
-	}
-	if want := int64(len(strings.Join(lines, ""))); res.Bytes != want {
-		t.Errorf("Bytes = %d, want %d", res.Bytes, want)
-	}
 }
