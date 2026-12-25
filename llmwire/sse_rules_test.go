@@ -3,7 +3,9 @@ package llmwire
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -237,6 +239,20 @@ func TestLostFrame_ChatAndMessages(t *testing.T) {
 		"messages: block start": {readMessagesBody, []string{msgStart,
 			`data: {"type":"content_block_start","index":"0","content_block":{"type":"text","text":"SECRET"}}`, msgA, msgEnd, msgStop},
 			"index is string", "", 7},
+		"messages: tool block": {readMessagesBody, []string{msgStart, msgText, msgA,
+			`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":424242,"name":"SECRET"}}`,
+			`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}`, msgStop},
+			"1 of 7 stream frames did not decode, first: content_block.id is number", "a", 7},
+		"messages: block of another kind": {readMessagesBody, []string{msgStart, msgText, msgA,
+			`data: {"type":"content_block_start","index":1,"content_block":"SECRET"}`, msgEnd, msgStop},
+			"first: content_block is string", "a", 7},
+		"messages: no block": {readMessagesBody, []string{msgStart, msgText, msgA,
+			`data: {"type":"content_block_start","index":1}`, msgEnd, msgStop},
+			"first: content_block is unreadable", "a", 7},
+		"messages: delta of another kind": {readMessagesBody, []string{msgStart, msgText, msgA,
+			`data: {"type":"content_block_delta","index":0,"delta":"SECRET"}`, msgEnd, msgStop},
+			"first: delta is string", "a", 7},
 		// Without its stop_reason the turn would also fail checkAnswered.
 		"messages: message_delta with usage": {readMessagesBody, []string{msgStart, msgText, msgA,
 			`data: {"type":"message_delta","delta":{"stop_reason":424242},"usage":{"output_tokens":7}}`, msgStop},
@@ -274,22 +290,31 @@ func TestLostFrame_Precedence(t *testing.T) {
 	for name, tc := range map[string]struct {
 		read  sseReader
 		lines []string
-		code  string // of the *APIError; empty: the read error
+		code  string // of the *APIError; empty: the read error, or is
+		is    error
 	}{
-		"chat: error frame after":     {readFixture, []string{chatLost, `data: {"error":{"message":"boom","code":"500"}}`}, "500"},
-		"chat: error in frame":        {readFixture, []string{`data: {"choices":"","error":{"message":"boom","code":"500"}}`}, "500"},
-		"chat: read error":            {readFixture, []string{chatLost, overlong}, ""},
-		"messages: error frame after": {readMessagesBody, []string{msgLost, `data: {"type":"error","error":{"type":"overloaded_error","message":"boom"}}`}, "overloaded_error"},
-		"messages: error in frame":    {readMessagesBody, []string{`data: {"type":"error","index":"x","error":{"type":"overloaded_error","message":"boom"}}`}, "overloaded_error"},
-		"messages: gateway error":     {readMessagesBody, []string{`data: {"delta":"x","error":{"message":"boom","code":"500"}}`}, "500"},
+		// The reply is to be discarded and sent again, hole or not.
+		"messages: schema broken": {readMessagesBody, []string{msgLost,
+			`data: {"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}}`, `data: {"type":"message_stop"}`},
+			"", ErrSchemaEnforcement},
+		"chat: error frame after":     {readFixture, []string{chatLost, `data: {"error":{"message":"boom","code":"500"}}`}, "500", nil},
+		"chat: error in frame":        {readFixture, []string{`data: {"choices":"","error":{"message":"boom","code":"500"}}`}, "500", nil},
+		"chat: read error":            {readFixture, []string{chatLost, overlong}, "", nil},
+		"messages: error frame after": {readMessagesBody, []string{msgLost, `data: {"type":"error","error":{"type":"overloaded_error","message":"boom"}}`}, "overloaded_error", nil},
+		"messages: error in frame":    {readMessagesBody, []string{`data: {"type":"error","index":"x","error":{"type":"overloaded_error","message":"boom"}}`}, "overloaded_error", nil},
+		"messages: gateway error":     {readMessagesBody, []string{`data: {"delta":"x","error":{"message":"boom","code":"500"}}`}, "500", nil},
 		"messages: error in delta": {readMessagesBody, []string{
-			`data: {"type":"content_block_delta","delta":"x","error":{"message":"boom","code":"500"}}`}, "500"},
-		"messages: read error": {readMessagesBody, []string{msgLost, overlong}, ""},
+			`data: {"type":"content_block_delta","delta":"x","error":{"message":"boom","code":"500"}}`}, "500", nil},
+		"messages: read error": {readMessagesBody, []string{msgLost, overlong}, "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := tc.read(t, sseBody(tc.lines))
 			var apiErr *APIError
 			switch {
+			case tc.is != nil:
+				if !errors.Is(err, tc.is) {
+					t.Errorf("err = %v, want %v", err, tc.is)
+				}
 			case tc.code == "":
 				if err == nil || !strings.Contains(err.Error(), "reading stream") {
 					t.Errorf("err = %v, want the read error", err)
@@ -311,11 +336,14 @@ func TestUndecodableFrameWithoutAnswerIsSkipped(t *testing.T) {
 		events int
 	}{
 		"chat": {readFixture, hiStream,
-			append([]string{`data: {"choices":null,"delta":1}`, `data: {"choices":[],"index":"x"}`, `data: {"index":"x"}`}, notAnObject...), 9},
-		// The ping is no event, undecodable or not.
+			append([]string{`data: {"choices":null,"delta":1}`, `data: {"choices":[],"index":"x"}`, `data: {"index":"x"}`,
+				`data: {"choices":{ }}`, `data: {"choices":""}`, `data: {"choices":[ ]}`}, notAnObject...), 12},
+		// The ping is no event, undecodable or not; an error in a vendor's delta
+		// is read no more than in a decodable one.
 		"messages": {readMessagesBody, opusStream,
 			append([]string{`data: {"type":"vendor_event","index":"x","delta":["y"]}`, `data: {"type":7}`,
-				`data: {"type":"ping","index":"x"}`}, notAnObject...), 8},
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"vendor_delta","text":["y"]},"error":{"message":"boom"}}`,
+				`data: {"type":"ping","index":"x"}`}, notAnObject...), 9},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want, err := tc.read(t, sseBody(tc.lines))
@@ -336,10 +364,71 @@ func TestUndecodableFrameWithoutAnswerIsSkipped(t *testing.T) {
 	}
 }
 
+// Usage beside empty choices of another kind counts.
+func TestReadStream_UsageBesideEmptyChoicesObject(t *testing.T) {
+	res, err := readFixture(t, sseBody([]string{stopFrame, `data: {"choices":{ },"usage":{"prompt_tokens":3,"completion_tokens":7}}`, doneFrame}))
+	if err != nil || Tokens(res.Usage.Output.Total) != 7 {
+		t.Errorf("usage = %+v, err = %v", res.Usage, err)
+	}
+}
+
+// A vendor's own block type is no part of the answer this package reads, but
+// the turn cannot go back without it.
+func TestReadMessagesStream_UndecodableVendorBlockIsSkipped(t *testing.T) {
+	lines := append([]string{opusStream[0], `data: {"type":"content_block_start","index":9,"content_block":{"type":"vendor_block","id":7}}`},
+		opusStream[1:]...)
+	res, err := readMessagesBody(t, sseBody(lines))
+	if err != nil || res.Content != "Checking." || res.ResponseItems != nil {
+		t.Errorf("result = %+v, err = %v; want the answer without items", res, err)
+	}
+}
+
+// A caller that stops at EventFinish and closes would never learn of the loss,
+// so the event is withheld and the caller reads on to the error.
+func TestChatStream_LostFrameWithholdsFinish(t *testing.T) {
+	release := make(chan struct{})
+	head := sseHandler([]string{
+		`data: {"choices":[{"delta":{"content":["x"]}}]}`,
+		`data: {"choices":[{"delta":{"content":"good"}}]}`,
+		stopFrame,
+		`data: {"choices":[{"delta":{"content":"marker"}}]}`,
+	}, reply{})
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		head(w, r)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	s, _, err := streamClient(t, srv.URL).ChatStream(context.Background(), hiRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var texts []string
+	for s.Next() {
+		ev := s.Event()
+		if ev.Kind == EventFinish {
+			t.Fatal("EventFinish before the loss is reportable")
+		}
+		texts = append(texts, ev.Text)
+		if ev.Text == "marker" { // the finish_reason frame is behind us
+			close(release)
+		}
+	}
+	if got := strings.Join(texts, " "); got != "good marker" {
+		t.Errorf("events = %q", got)
+	}
+	if err := s.Close(); !errors.Is(err, ErrMalformedResponse) {
+		t.Errorf("Close() = %v, want ErrMalformedResponse", err)
+	}
+}
+
 // The recovery tail runs on this ending as on every other: the markup is cut
-// and its call recovered beside the error.
+// and its call recovered beside the error. Only the held finish event is not
+// sent.
 func TestLostFrame_RecoveryTailStillRuns(t *testing.T) {
-	res, _, _, err := readSSE(t, sseBody([]string{
+	res, events, _, err := readSSE(t, sseBody([]string{
 		`data: {"choices":[{"delta":{"content":"hi <tool_invocation name=\"f\" arguments={\"x\":1} />"}}]}`,
 		`data: {"choices":[{"delta":{"content":["x"]}}]}`, stopFrame,
 	}), readOpts{recovery: true, keepErr: true})
@@ -348,6 +437,9 @@ func TestLostFrame_RecoveryTailStillRuns(t *testing.T) {
 	}
 	if len(res.ToolCalls) != 1 || strings.Contains(res.Content, "tool_invocation") {
 		t.Errorf("result = %+v, want the call recovered", res)
+	}
+	if slices.ContainsFunc(events, func(ev streamEvent) bool { return ev.kind == evFinish }) {
+		t.Error("finish event sent for a turn with a hole")
 	}
 }
 
@@ -361,10 +453,9 @@ func TestChatStream_LostFrameSurfaces(t *testing.T) {
 		lines   []string
 		req     ChatRequest
 		content string
-		finish  bool
 	}{
-		"chat":     {chatLines, hiRequest(), "hi", true},
-		"messages": {msgLines, opusRequest(User("weather?")), "Checking.", false},
+		"chat":     {chatLines, hiRequest(), "hi"},
+		"messages": {msgLines, opusRequest(User("weather?")), "Checking."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := streamClient(t, sseServer(t, tc.lines).URL)
@@ -385,8 +476,8 @@ func TestChatStream_LostFrameSurfaces(t *testing.T) {
 			if err := s.Err(); !errors.Is(err, ErrMalformedResponse) {
 				t.Errorf("Err() = %v, want ErrMalformedResponse", err)
 			}
-			if finish != tc.finish || s.Result().ResponseItems != nil {
-				t.Errorf("finish event %v, want %v; items %s, want none", finish, tc.finish, s.Result().ResponseItems)
+			if finish || s.Result().ResponseItems != nil {
+				t.Errorf("finish event %v, items %s; want neither", finish, s.Result().ResponseItems)
 			}
 		})
 	}
