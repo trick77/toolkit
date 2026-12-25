@@ -65,7 +65,8 @@ const (
 // Config configures the transport.
 type Config struct {
 	// BaseURL is the OpenAI-compatible root. The client appends the route, so
-	// this must NOT already end in /chat/completions.
+	// this must NOT already end in /chat/completions, nor carry a query: the
+	// route would land inside it.
 	BaseURL string
 	// APIKey is sent as a bearer token. Optional: some self-hosted endpoints
 	// take none, and an empty string sends no Authorization header at all
@@ -90,6 +91,9 @@ type Config struct {
 
 	// HTTPClient is optional. The default has no whole-request timeout (see
 	// above) and carries ResponseHeaderTimeout as a backstop under the guard.
+	// It also refuses redirects, which one given here must do itself, with a
+	// CheckRedirect returning http.ErrUseLastResponse: net/http forwards
+	// x-api-key and Headers to wherever a Location points.
 	HTTPClient *http.Client
 
 	// Now is the clock, injectable because cost depends on wall-clock time on
@@ -696,16 +700,19 @@ func (c *Client) rawCall(ctx context.Context, method, route string, body []byte)
 	defer func() { _ = resp.Body.Close() }()
 	t.Headers = c.now().Sub(start)
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		t.Total = t.Headers
-		return nil, resp.Header, t, c.httpError(resp)
-	}
 	// Headers are in. The idle bound is armed ONCE here and never re-armed:
 	// nothing on this path parses frames, so it is a single cap on the whole
 	// body read rather than a silence bound, and a body slower than c.idle in
 	// total is reported as a stream stall. Both direct endpoints answer a
-	// non-streaming call in one write, so the two readings coincide.
+	// non-streaming call in one write, so the two readings coincide. Before
+	// the status check: an error body can stall too.
 	guard.arm(c.idle, stallIdle)
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		err := c.httpError(resp)
+		t.Total = c.now().Sub(start)
+		return nil, resp.Header, t, err
+	}
 
 	raw, err := io.ReadAll(resp.Body)
 	t.Total = c.now().Sub(start)
@@ -726,9 +733,7 @@ func (c *Client) newRequest(ctx context.Context, method, route string, body []by
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+route, rd)
 	if err != nil {
-		// The URL is in this error, so it goes through redaction: a base URL
-		// can carry a key in its query string.
-		return nil, fmt.Errorf("llmwire: building request for %s: %s", RedactURL(c.baseURL+route), Redact(err.Error()))
+		return nil, fmt.Errorf("llmwire: building request for %s: %w", RedactURL(c.baseURL+route), urlCause(c.baseURL, err))
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

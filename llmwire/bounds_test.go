@@ -117,6 +117,27 @@ func TestBoundSentinels(t *testing.T) {
 	})
 }
 
+// A gateway that sends its 502 and then stalls the page holds the call for the
+// idle bound, not the whole-call cap, and the status still comes back.
+func TestChat_StalledErrorBodyEndsAtTheIdleBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := bubbleClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		}, Config{IdleTimeout: 5 * time.Second, CallTimeout: 2 * time.Minute})
+		start := time.Now()
+		_, _, err := c.Chat(context.Background(), hiRequest())
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadGateway {
+			t.Errorf("err = %v, want the 502", err)
+		}
+		if took := time.Since(start); took != 5*time.Second {
+			t.Errorf("the call took %v, want the 5s idle bound", took)
+		}
+	})
+}
+
 func TestStreamResult_TimingMetrics(t *testing.T) {
 	lines := []string{
 		`: keepalive`,

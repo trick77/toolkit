@@ -168,7 +168,8 @@ own "measured on" line; the file header date is the date of the last full run.
 7. For the question no log line answers (what did the endpoint actually
    send: raw usage field names, frame order, an error body's real shape), hand
    the probe client an `http.Client` whose transport is
-   `NewSpoolTransport(dir, nil, nil)` (`spool.go`). One `.http` file per
+   `NewSpoolTransport(dir, nil, nil)`, built as in `spool.go` (its
+   `CheckRedirect` keeps the key off a redirect). One `.http` file per
    response, status line plus headers plus body as read. The directory holds
    prompts and answers: keep it out of the tree and out of the findings note.
 

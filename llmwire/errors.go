@@ -47,7 +47,8 @@ var (
 	// default client refuses redirects, and one means the configured base
 	// URL is wrong, which no retry fixes.
 	ErrBadRequest = errors.New("bad request")
-	// ErrUpstream is a 5xx, or a transport failure with no status at all.
+	// ErrUpstream is a 5xx, or an error object inside a 2xx. A transport
+	// failure (dial, TLS, reset) matches no sentinel here.
 	ErrUpstream = errors.New("upstream failure")
 
 	// ErrMalformedResponse is a 2xx whose body could not be read as an answer
@@ -432,13 +433,39 @@ func Redact(s string) string {
 // credential hides.
 func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil {
-		return Redact(raw)
+	if err != nil || u.Host == "" {
+		// No host to trust the parts by ("user:pw@host/v1" parses with the
+		// user as its scheme): cut by hand what the parser would have.
+		scheme, rest, ok := strings.Cut(raw, "://")
+		if ok {
+			scheme += "://"
+		} else {
+			scheme, rest = "", raw
+		}
+		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		rest, _, _ = strings.Cut(rest, "?")
+		return Redact(scheme + rest)
 	}
 	u.RawQuery = ""
 	u.Fragment = ""
 	u.User = nil
 	return u.String()
+}
+
+// urlCause is why raw did not parse, without the input the *url.Error quotes.
+// Its cause can still quote a piece ("invalid port …"), and with an @ in raw
+// that piece may be a password.
+func urlCause(raw string, err error) error {
+	if strings.Contains(raw, "@") {
+		return errors.New("invalid URL")
+	}
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return uerr.Err
+	}
+	return err
 }
 
 // Truncate caps a string at max bytes, cutting on a rune boundary and marking
@@ -472,28 +499,42 @@ func Truncate(s string, max int) string {
 // before the object — `wrap it in {braces}: {"a":1}` yields the second. It is
 // the FIRST object, not first-brace-to-last-brace: a reply offering two
 // parses on the first, where the widest cut includes the prose and fails.
-// What it does not do is repair: an unbalanced object is reported as none,
-// and the caller's parse failure path is the right place for that.
+//
+// A broken object is never searched for one inside it: a reply cut mid-list,
+// `{"items":[{"id":1},`, would yield {"id":1}, a valid object that answers
+// something else. One that never closes is reported as none, one that closes
+// but does not parse is skipped whole. Neither is repaired: the caller's
+// parse failure path is the right place for that.
 //
 // Consider ChatRequest.ResponseFormat first. On one model a prompt asking for
 // JSON parsed 0 times out of 8 and the response format 8 out of 8 — but a
 // fenced reply still arrives with the format set on some endpoints, so the
 // salvage stays useful behind it.
 func JSONObject(s string) (string, bool) {
-	for start := strings.IndexByte(s, '{'); start >= 0; {
-		if end := balancedObjectEnd(s, start); end > start {
-			if candidate := s[start:end]; json.Valid([]byte(candidate)) {
-				return candidate, true
-			}
-		}
-		next := strings.IndexByte(s[start+1:], '{')
+	from := 0
+	for {
+		next := strings.IndexByte(s[from:], '{')
 		if next < 0 {
-			break
+			return "", false
 		}
-		start += 1 + next
+		start := from + next
+		end := balancedObjectEnd(s, start)
+		if end > start && json.Valid([]byte(s[start:end])) {
+			return s[start:end], true
+		}
+		switch {
+		case !objectKey.MatchString(s[start+1:]):
+			from = start + 1 // a brace in prose
+		case end < 0:
+			return "", false
+		default:
+			from = end
+		}
 	}
-	return "", false
 }
+
+// objectKey is what follows the brace of a JSON object with a member.
+var objectKey = regexp.MustCompile(`^\s*"(?:[^"\\]|\\.)*"\s*:`)
 
 // balancedObjectEnd returns the index one past the brace that closes the
 // object opening at start, or -1 when it never closes.

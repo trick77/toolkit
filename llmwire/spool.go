@@ -21,7 +21,11 @@ import (
 //
 // Handed to Config.HTTPClient as the transport:
 //
-//	hc := &http.Client{Transport: llmwire.NewSpoolTransport("logs/llm", nil, nil)}
+//	hc := &http.Client{
+//		Transport: llmwire.NewSpoolTransport("logs/llm", nil, nil),
+//		// As the default client: a followed redirect carries the key along.
+//		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+//	}
 //	client := llmwire.New(llmwire.Config{HTTPClient: hc})
 //
 // Files are named <UTC timestamp>-<sequence>.http. The directory is created on

@@ -378,6 +378,13 @@ func TestJSONObject(t *testing.T) {
 		{"prose quote before the object", `use a "{" to open: {"a":1}`, `{"a":1}`, true},
 		{"balanced but not JSON", `{not json}`, "", false},
 		{"unbalanced", `{"a":1`, "", false},
+		// A piece of a broken object would unmarshal into the caller's struct as
+		// zero values, an empty answer instead of a parse failure.
+		{"cut inside a list", `{"items":[{"id":1},{"id":2`, "", false},
+		{"cut before a nested end", `Here: {"a":{"b":1}`, "", false},
+		{"trailing comma around an object", `{"a":{"b":1},}`, "", false},
+		{"whole object after a broken one", `{"a":{"b":1},} then {"c":2}`, `{"c":2}`, true},
+		{"unclosed prose brace", `open with { then {"a":1}`, `{"a":1}`, true},
 		{"no object", "nothing here", "", false},
 		{"empty", "", "", false},
 	}
