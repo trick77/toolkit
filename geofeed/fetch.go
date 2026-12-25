@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -25,8 +24,6 @@ const (
 	maxBytes     = 10 << 20 // decompressed
 	maxRedirects = 3
 )
-
-var errOversize = fmt.Errorf("larger than %d bytes", maxBytes)
 
 // Client fetches geofeeds: https on port 443 of public addresses only, at most 3 redirects, 30 s and 10 MB each.
 type Client struct {
@@ -104,7 +101,6 @@ func (c *Client) checkRedirect(r *http.Request, via []*http.Request) error {
 var guardedTransport = &http.Transport{
 	DialContext:         (&net.Dialer{Timeout: connectLimit, Control: netguard.Control}).DialContext,
 	TLSHandshakeTimeout: connectLimit,
-	TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 	ForceAttemptHTTP2:   true,
 	DisableKeepAlives:   true,
 }
@@ -127,7 +123,7 @@ func readBody(resp *http.Response) ([]byte, error) {
 		return nil, err
 	}
 	if len(b) > maxBytes {
-		return nil, errOversize
+		return nil, fmt.Errorf("larger than %d bytes", maxBytes)
 	}
 	return b, nil
 }
