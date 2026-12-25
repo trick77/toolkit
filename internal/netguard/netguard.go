@@ -39,11 +39,8 @@ func Control(network, address string, _ syscall.RawConn) error {
 // 100:0:0:1::/64 (dummy), 5f00::/16 (SRv6), fec0::/10 (site-local).
 var globalUnicastIPv6 = mustParseCIDRs("2000::/3")[0]
 
-// specialUseRanges are IANA special-use / non-globally-routable prefixes that
-// IsPublicIP's other checks do not already cover. Membership in any of these
-// makes an address non-public. This is a default-deny model: only
-// globally-routable unicast addresses outside every special-use range are
-// allowed. The IPv6 entries are the special-use blocks inside 2000::/3.
+// specialUseRanges are the IANA special-use prefixes IsPublicIP's other checks
+// do not cover; the IPv6 entries are the blocks inside 2000::/3.
 var specialUseRanges = mustParseCIDRs(
 	// IPv4
 	"0.0.0.0/8",       // "this host on this network"
@@ -62,11 +59,9 @@ var specialUseRanges = mustParseCIDRs(
 	"3fff::/20",     // documentation
 )
 
-// IsPublicIP reports whether ip is a globally-routable public unicast address.
-// It is a strict allowlist: loopback, private (RFC1918 + ULA fc00::/7),
-// link-local (incl. the 169.254.169.254 metadata endpoint), unspecified,
-// broadcast, multicast, IPv6 outside 2000::/3, and the special-use ranges
-// listed above are rejected. A nil or malformed ip is not public.
+// IsPublicIP reports whether ip is a globally-routable public unicast address:
+// default-deny, so a nil or malformed ip is not public. The cloud metadata
+// endpoint 169.254.169.254 is refused as link-local.
 func IsPublicIP(ip net.IP) bool {
 	// Normalize IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) to its IPv4 form so the
 	// checks below cannot be bypassed via the mapped representation.
@@ -89,8 +84,6 @@ func IsPublicIP(ip net.IP) bool {
 	return true
 }
 
-// mustParseCIDRs parses the given CIDRs at init time, panicking on a malformed
-// entry (which would be a programming error in the constant list above).
 func mustParseCIDRs(cidrs ...string) []*net.IPNet {
 	out := make([]*net.IPNet, 0, len(cidrs))
 	for _, c := range cidrs {
