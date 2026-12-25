@@ -72,26 +72,21 @@ func (r relation) first() string {
 	return r.Data[0].ID
 }
 
-// kinds names a resource type the way the tools print it.
-var kinds = map[string]string{
-	"songs": "song", "library-songs": "song",
-	"albums": "album", "library-albums": "album",
-	"playlists": "playlist", "library-playlists": "playlist",
-	"artists": "artist", "library-artists": "artist",
-	"stations":     "station",
-	"music-videos": "music video", "library-music-videos": "music video",
+// singular is a resource type without library- and the plural s: "song" for
+// both "songs" and "library-songs".
+func singular(typ string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(typ, "library-"), "s")
 }
 
-// item turns r into an Item; ok is false for one without a name. Only an
-// https link is kept; a library playlist links to the web player's library.
+// item turns r into an Item; ok is false for one without a name.
 func (r resource) item() (Item, bool) {
 	a := r.Attributes
 	if strings.TrimSpace(a.Name) == "" {
 		return Item{}, false
 	}
-	kind, ok := kinds[r.Type]
-	if !ok {
-		kind = strings.TrimSuffix(strings.TrimPrefix(r.Type, "library-"), "s")
+	kind := singular(r.Type)
+	if kind == "music-video" {
+		kind = "music video"
 	}
 	it := Item{ID: r.ID, Kind: kind, Name: a.Name, Album: a.AlbumName, Released: a.ReleaseDate,
 		Added: a.DateAdded, Duration: time.Duration(a.DurationInMillis) * time.Millisecond,
@@ -173,14 +168,9 @@ func catalogURL(storefront, typ, id string) string {
 	if !isCatalogID(id) || storefront == "" {
 		return ""
 	}
-	var kind string
-	switch strings.TrimPrefix(typ, "library-") {
-	case "songs":
-		kind = "song"
-	case "albums":
-		kind = "album"
-	case "music-videos":
-		kind = "music-video"
+	kind := singular(typ)
+	switch kind {
+	case "song", "album", "music-video":
 	default:
 		return ""
 	}
@@ -225,7 +215,7 @@ func (c *Client) HeavyRotation(ctx context.Context, userToken string) ([]Item, e
 }
 
 // itemsWithArtists reads a list asking Apple to include each entry's
-// artists: their catalog ids let new_releases check artists the library does
+// artists: their catalog ids (Item.ArtistID) reach artists the library does
 // not hold. Whether these endpoints take the include is not documented; a 400
 // reads the list again without it.
 func (c *Client) itemsWithArtists(ctx context.Context, userToken, path string, size, max int) ([]Item, error) {
@@ -242,24 +232,21 @@ func (c *Client) itemsWithArtists(ctx context.Context, userToken, path string, s
 // 400 reads the list again without it, and an entry then falls back to
 // playParams.catalogId or the search link.
 func (c *Client) RecentlyAdded(ctx context.Context, userToken, storefront string) ([]Item, error) {
-	items, err := c.itemsLinked(ctx, userToken, storefront, "/v1/me/library/recently-added?include=catalog", addedPageSize, addedPageSize)
+	read := func(query string) ([]Item, error) {
+		var out []Item
+		_, err := pages(ctx, c, userToken, "/v1/me/library/recently-added"+query, addedPageSize, addedPageSize, func(r resource) {
+			if it, ok := r.item(); ok {
+				it.URL = r.link(storefront)
+				out = append(out, it)
+			}
+		})
+		return out, err
+	}
+	items, err := read("?include=catalog")
 	if errors.Is(err, ErrBadRequest) {
-		return c.itemsLinked(ctx, userToken, storefront, "/v1/me/library/recently-added", addedPageSize, addedPageSize)
+		return read("")
 	}
 	return items, err
-}
-
-// itemsLinked reads a paged list of resources like items, giving each entry
-// its link to the catalog or a search.
-func (c *Client) itemsLinked(ctx context.Context, userToken, storefront, path string, size, max int) ([]Item, error) {
-	var out []Item
-	_, err := pages(ctx, c, userToken, path, size, max, func(r resource) {
-		if it, ok := r.item(); ok {
-			it.URL = r.link(storefront)
-			out = append(out, it)
-		}
-	})
-	return out, err
 }
 
 // CatalogPlaylistTracks reads a catalog playlist's tracks, at most
@@ -300,9 +287,8 @@ type recommendation struct {
 	} `json:"relationships"`
 }
 
-// flatten turns a recommendation, and the ones a group holds, into the
-// list the tools print; an untitled member takes its group's title. Empty
-// ones are dropped.
+// flatten turns a recommendation, and the ones a group holds, into one flat
+// list; an untitled member takes its group's title. Empty ones are dropped.
 func (r recommendation) flatten(parent string, depth int) []Recommendation {
 	title := strings.TrimSpace(r.Attributes.Title.StringForDisplay)
 	if title == "" {

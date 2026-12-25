@@ -115,7 +115,6 @@ type Playlist struct {
 	ID           string
 	Name         string
 	Description  string
-	DateAdded    string
 	LastModified string
 	Artwork      string
 }
@@ -174,13 +173,12 @@ type playlistAttrs struct {
 	Description struct {
 		Standard string `json:"standard"`
 	} `json:"description"`
-	DateAdded        string  `json:"dateAdded"`
 	LastModifiedDate string  `json:"lastModifiedDate"`
 	Artwork          artwork `json:"artwork"`
 }
 
 func (a playlistAttrs) playlist(id string) Playlist {
-	return Playlist{ID: id, Name: a.Name, Description: a.Description.Standard, DateAdded: a.DateAdded,
+	return Playlist{ID: id, Name: a.Name, Description: a.Description.Standard,
 		LastModified: a.LastModifiedDate, Artwork: a.Artwork.at(artworkSize)}
 }
 
@@ -279,20 +277,9 @@ var SearchKinds = []string{"songs", "albums", "artists"}
 
 // Search looks term up in a storefront's catalog. It needs no user token.
 func (c *Client) Search(ctx context.Context, storefront, term string, kinds []string, limit int) ([]Item, error) {
-	type hit struct {
-		Attributes struct {
-			Name             string  `json:"name"`
-			ArtistName       string  `json:"artistName"`
-			AlbumName        string  `json:"albumName"`
-			ReleaseDate      string  `json:"releaseDate"`
-			DurationInMillis int64   `json:"durationInMillis"`
-			URL              string  `json:"url"`
-			Artwork          artwork `json:"artwork"`
-		} `json:"attributes"`
-	}
 	var body struct {
 		Results map[string]struct {
-			Data []hit `json:"data"`
+			Data []resource `json:"data"`
 		} `json:"results"`
 	}
 	if err := c.search(ctx, storefront, term, strings.Join(kinds, ","), limit, &body); err != nil {
@@ -417,11 +404,8 @@ func sep(path string) string {
 // decides: it passes, so the user token is refused (ErrUserTokenExpired) and
 // the developer token stays; it fails, so the developer token is refetched
 // once and the call retried. Refused again (or without a user token), it is
-// ErrDevTokenRefused. A 429 waits once when its Retry-After fits
-// RateLimitWait, else (or again) it is a *RateLimitedError. A network error,
-// a cut-off body or a 200 that does not decode is tried Tries times in all;
-// the undecodable 200 is evicted first. The refetch and the 429 wait do not
-// count against Tries.
+// ErrDevTokenRefused. The 429 wait and the retries follow Client's
+// RateLimitWait, Tries, Retryable and Evict.
 func (c *Client) get(ctx context.Context, userToken, path string, out any) error {
 	refetched, waited := false, false
 	tries := max(c.Tries, 1)
@@ -449,8 +433,8 @@ func (c *Client) get(ctx context.Context, userToken, path string, out any) error
 				return nil
 			}
 			if c.Evict != nil {
-				if err := c.Evict(http.MethodGet, c.base()+path); err != nil {
-					return fmt.Errorf("apple music: evict %s: %w", redact(path), err)
+				if evictErr := c.Evict(http.MethodGet, c.base()+path); evictErr != nil {
+					return fmt.Errorf("apple music: decode %s: %w (evict: %w)", redact(path), err, evictErr)
 				}
 			}
 			failures++

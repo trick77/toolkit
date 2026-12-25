@@ -18,7 +18,7 @@ var now = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 func jwt(iss string, exp time.Time) string {
 	enc := base64.RawURLEncoding.EncodeToString
 	return enc([]byte(`{"typ":"JWT","alg":"ES256","kid":"WebPlayKid"}`)) + "." +
-		enc([]byte(fmt.Sprintf(`{"iss":%q,"iat":1,"exp":%d}`, iss, exp.Unix()))) + "." + enc([]byte("sig"))
+		enc(fmt.Appendf(nil, `{"iss":%q,"iat":1,"exp":%d}`, iss, exp.Unix())) + "." + enc([]byte("sig"))
 }
 
 func TestExtract_picksTheLatestValidWebPlayToken(t *testing.T) {
@@ -27,8 +27,8 @@ func TestExtract_picksTheLatestValidWebPlayToken(t *testing.T) {
 	bundle := strings.Join([]string{
 		`var a="` + jwt("SomeoneElse", now.Add(90*24*time.Hour)) + `";`,
 		`var b="` + jwt(issuer, now.Add(-time.Hour)) + `";`, // expired
-		`var c="` + old + `";`,
-		`var d="` + best + `";`,
+		`var c="` + best + `";`,                             // before the shorter-lived one: the last valid token is not the answer
+		`var d="` + old + `";`,
 		`var e="eyJnot.a.jwt";`,
 	}, "\n")
 	got, err := Extract([]byte(bundle), now)
@@ -44,8 +44,13 @@ func TestExtract_picksTheLatestValidWebPlayToken(t *testing.T) {
 }
 
 func TestExtract_noToken(t *testing.T) {
-	if _, err := Extract([]byte(`var x = "`+jwt("Other", now.Add(time.Hour))+`"`), now); !errors.Is(err, ErrNoToken) {
-		t.Fatalf("err = %v, want ErrNoToken", err)
+	for name, token := range map[string]string{
+		"another issuer": jwt("Other", now.Add(time.Hour)),
+		"expired":        jwt(issuer, now),
+	} {
+		if _, err := Extract([]byte(`var x = "`+token+`"`), now); !errors.Is(err, ErrNoToken) {
+			t.Errorf("%s: err = %v, want ErrNoToken", name, err)
+		}
 	}
 }
 
@@ -291,11 +296,16 @@ func TestSource_backoffCountsFromTheFetchsEnd(t *testing.T) {
 	}
 }
 
-func TestSource_seededTokenIsUsed(t *testing.T) {
-	s := &Source{BaseURL: "http://127.0.0.1:1", Now: func() time.Time { return now }}
+// A start with a kept token far from expiry downloads no bundle.
+func TestSource_seededTokenIsNotRefetched(t *testing.T) {
+	var hits atomic.Int32
+	srv := player(t, jwt(issuer, now.Add(30*24*time.Hour)), &hits)
+	s := &Source{BaseURL: srv.URL, HTTP: srv.Client(), Now: func() time.Time { return now }}
 	s.Seed(Token{Value: "kept", Expires: now.Add(10 * 24 * time.Hour)})
-	if got, err := s.Token(context.Background()); err != nil || got != "kept" {
-		t.Fatalf("got %q, %v", got, err)
+	got, err := s.Token(context.Background())
+	s.wait()
+	if err != nil || got != "kept" || hits.Load() != 0 {
+		t.Errorf("got %q, %v, %d fetches", got, err, hits.Load())
 	}
 }
 
@@ -312,12 +322,5 @@ func TestSource_errorsNameTheStep(t *testing.T) {
 	down := &Source{BaseURL: srv.URL + "/missing", HTTP: srv.Client(), Now: func() time.Time { return now }}
 	if _, err := down.Token(context.Background()); err == nil || !strings.Contains(err.Error(), "player page") {
 		t.Errorf("page error = %v", err)
-	}
-
-	var hits atomic.Int32
-	empty := player(t, "no token here", &hits)
-	s = &Source{BaseURL: empty.URL, HTTP: empty.Client(), Now: func() time.Time { return now }}
-	if _, err := s.Token(context.Background()); !errors.Is(err, ErrNoToken) {
-		t.Errorf("no token: err = %v", err)
 	}
 }
