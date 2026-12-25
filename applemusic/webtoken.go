@@ -57,8 +57,9 @@ var (
 var (
 	ErrNoBundle = errors.New("webtoken: the player page links no index bundle")
 	ErrNoToken  = errors.New("webtoken: the bundle holds no valid AMPWebPlay token")
-	// ErrStillRefused: the bundle still ships the token Apple refused.
-	ErrStillRefused = errors.New("webtoken: the bundle still holds the token Apple refused")
+	// ErrStillRefused: the bundle still ships the token Apple refused. It is
+	// an ErrDevTokenRefused.
+	ErrStillRefused = fmt.Errorf("webtoken: the bundle still holds the token Apple refused: %w", ErrDevTokenRefused)
 )
 
 // Token is a developer token and its expiry.
