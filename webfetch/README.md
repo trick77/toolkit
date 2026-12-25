@@ -56,6 +56,8 @@ error strings — but:
 - **Response body cap** (`MaxBodyBytes`, default 10 MiB). Upstream buffers
   bodies of any size; webfetch fails a fetch whose body is over the cap so a
   model-chosen URL cannot exhaust memory. → [Body cap](#body-cap-maxbodybytes-10-mib-by-default)
+- **No robots.txt check.** Upstream asks robots.txt before a fetch the model
+  chose; webfetch never requests it.
 - **No proxy support.** Upstream's `--proxy-url` is intentionally unsupported: a
   proxy would move egress outside the guarded dialer, which is exactly where the
   SSRF check lives.
