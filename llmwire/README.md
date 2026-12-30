@@ -180,6 +180,7 @@ client, err := llmwire.FromEnvModels(llmwire.Config{}, cfg.ChatModel, cfg.Vision
 
 // Boot check: the vision lane needs images and tools. The error names the gap
 // and the registered models that would do (Registry.ChatModels(needs)).
+// RequireDecision(id) is the same for a model Decide is asked of.
 _, err = client.Registry().Require(cfg.VisionModel, llmwire.Needs{Vision: true, Tools: true})
 
 n := 64

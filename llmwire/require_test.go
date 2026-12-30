@@ -46,6 +46,26 @@ func TestRegistry_Require(t *testing.T) {
 	}
 }
 
+func TestRegistry_RequireDecision(t *testing.T) {
+	reg := Default()
+	if p, err := reg.RequireDecision("gpt-6-luna"); err != nil || p.ID != "gpt-6-luna" {
+		t.Fatalf("got %v, %v", p, err)
+	}
+	for _, id := range []string{"glm-5.3-flash", "text-embedding-3-small"} {
+		_, err := reg.RequireDecision(id)
+		if err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "gpt-6-luna") {
+			t.Errorf("%s: err = %v, want one naming the model and the valid choices", id, err)
+		}
+	}
+	var unknown *UnknownModelError
+	if _, err := reg.RequireDecision("nope"); !errors.As(err, &unknown) {
+		t.Errorf("unknown model: err = %v", err)
+	}
+	if got, want := reg.DecisionModels(), []string{"gpt-6-luna", "microsoft-decision-1.1"}; !slices.Equal(got, want) {
+		t.Errorf("DecisionModels = %v, want %v", got, want)
+	}
+}
+
 func TestRegistry_ChatModels(t *testing.T) {
 	reg := Default()
 	all := reg.ChatModels(Needs{})
