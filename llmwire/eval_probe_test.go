@@ -1007,6 +1007,14 @@ func cacheProbePrompt() string {
 //
 //	LLMWIRE_EVAL=1 LLMWIRE_EVAL_OVERHEAD=1 LLMWIRE_EVAL_MAX_CALLS=30 \
 //	LLMWIRE_EVAL_DEADLINE=60m go test -run Probe_ZaiReasoningOverhead -v -timeout 70m .
+//
+// LLMWIRE_EVAL_OVERHEAD_LEVELS picks the levels, comma-separated; the default
+// is low,high. max, which is also what a request without a knob runs at, gets
+// twice the cap: 15 calls of 1-9 minutes, about an hour. Run it alone too:
+//
+//	LLMWIRE_EVAL=1 LLMWIRE_EVAL_OVERHEAD=1 LLMWIRE_EVAL_OVERHEAD_LEVELS=max \
+//	LLMWIRE_EVAL_MAX_CALLS=15 LLMWIRE_EVAL_MAX_USD=0.50 LLMWIRE_EVAL_DEADLINE=150m \
+//	go test -run Probe_ZaiReasoningOverhead -v -timeout 160m .
 func TestProbe_ZaiReasoningOverhead(t *testing.T) {
 	const (
 		model     = "glm-5.3-flash"
@@ -1015,17 +1023,27 @@ func TestProbe_ZaiReasoningOverhead(t *testing.T) {
 	)
 	evalGate(t)
 	if os.Getenv("LLMWIRE_EVAL_OVERHEAD") != "1" {
-		t.Skip("live probe: 30 long calls, about 15 minutes; set LLMWIRE_EVAL_OVERHEAD=1 and see the doc comment")
+		t.Skip("live probe: 15 to 30 long calls, 15 minutes to over an hour; set LLMWIRE_EVAL_OVERHEAD=1 and see the doc comment")
 	}
-	// A 16k-token call on a slow tail must not turn a count into a timeout
-	// floor.
-	c := zaiEndpoint.clientWithin(t, 10*time.Minute)
+	// A call that runs to the cap on a slow tail must end as a floor, not as a
+	// timeout, which would drop the deepest draws: 32k tokens at the 55 a second
+	// measured are 10 minutes.
+	c := zaiEndpoint.clientWithin(t, 20*time.Minute)
 
 	sizes := []struct {
 		name   string
 		tokens int
 	}{{"3k", 3000}, {"8k", 8000}, {"20k", 20000}}
 	levels := []string{"low", "high"}
+	if v := os.Getenv("LLMWIRE_EVAL_OVERHEAD_LEVELS"); v != "" {
+		levels = strings.Split(v, ",")
+	}
+	capFor := func(level string) int {
+		if level == "max" {
+			return 2 * capTokens
+		}
+		return capTokens
+	}
 
 	type draw struct{ prompt, reasoning int64 }
 	cells := map[string][]draw{}
@@ -1097,7 +1115,7 @@ func TestProbe_ZaiReasoningOverhead(t *testing.T) {
 					},
 					"stream":           true,
 					"reasoning_effort": level,
-					"max_tokens":       capTokens,
+					"max_tokens":       capFor(level),
 					"temperature":      1.0,
 					"top_p":            0.95,
 				}
