@@ -94,7 +94,7 @@ empty" failure, reproduced.
 | `needs_include_usage` | **false** | `UsageReportingWithoutStreamOptions` |
 | `json_object` | **true** | `ResponseFormatSupport` |
 | `json_schema` | **true** | `ResponseFormatSupport` |
-| `reasoning.overhead` | **low 1024, high 5632** (max absent) | `ZaiReasoningOverhead` |
+| `reasoning.overhead` | **low 1024, high 5632, max 28160** | `ZaiReasoningOverhead` |
 
 `thinking: {"type":"disabled"}` is refused:
 
@@ -140,12 +140,24 @@ the smaller a prefix of the larger; the probe now seeds each size apart:
 `low` hardly moves with input. `high` mostly sits at 0.5k-2.6k and grows with
 the prompt, then takes a deep pass: one draw in five on a 20k prompt reasoned
 5166, twice anything else seen. Run 1 alone would have set `high` at 3584 and
-missed it. The profile sets `overhead: {low: 1024, high: 5632}`: the max of
-each level's 30 clean draws over both runs, rounded up to 512. `max` was not
-sampled and stays absent, so it and the no-knob case (which resolves to the
-`max` default) keep `DefaultReasoningOverhead`, known short there (the notes:
-a 1024 cap produced zero content). The one-word reading (`low` 0, `high` 11)
-said nothing about any of this.
+missed it. The profile takes the max of each level's 30 clean draws over both
+runs, rounded up to 512: low 1024, high 5632. The one-word reading (`low` 0,
+`high` 11) said nothing about any of this.
+
+**At `max` it reasons for minutes.** Measured 2026-12-30 by the same probe
+(`LLMWIRE_EVAL_OVERHEAD_LEVELS=max`), one run, five samples per size, cap 32768,
+no call cut. A request without a knob resolves to `max`, the vendor's documented
+default: a consumer's summaries that sent none came back empty, the 1024
+allowance and the answer's share both spent on reasoning.
+
+| prompt tokens | `max` reasoning | took |
+|---|---|---|
+| ~3.1k | 3221-11781, p50 8187 `[3221 10828 5990 8187 11781]` | 1m8s-3m32s |
+| ~8.0k | 8079-16009, p50 11430 `[13113 16009 8079 11430 10162]` | 2m35s-4m53s |
+| ~20.0k | 11845-28131, p50 23637 `[22387 28131 27705 23637 11845]` | 3m7s-8m49s |
+
+The answers were 642 to 740 tokens. The profile sets `max: 28160`, 28131 rounded
+up to 512. One run only: `high` needed two to show its deep pass.
 
 **Known limit: a fixed per-level allowance cannot follow input size.** `high`
 needs ~1.5k on a 3k prompt and was seen at 5k on a 20k one, so 5632 over-reserves

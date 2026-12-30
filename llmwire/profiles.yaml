@@ -139,11 +139,17 @@ profiles:
       # old 1024 allowance (>=2834, >=2923, prompts up to 17.5k). Nothing
       # past 20k was measured, and a fixed per-level figure cannot follow
       # the input size.
-      # max ABSENT, NOT measured: it and the no-knob case (default_effort max)
-      # fall back to DefaultReasoningOverhead (1024), known short there (the
-      # notes: a 1024 cap at max produced zero content). The consumer that
-      # prompted this asks Balanced, never max.
-      overhead: {low: 1024, high: 5632}
+      # max, which the no-knob case (default_effort) takes too: MEASURED
+      # 2026-12-30, one run, same prompts, cap 32768, five samples per size, no
+      # call cut:
+      #
+      #   prompt    max
+      #   ~3.1k      3221 /  8187 / 11781
+      #   ~8.0k      8079 / 11430 / 16009
+      #   ~20.0k    11845 / 23637 / 28131
+      #
+      # 28131 -> 28160. A ~700-token answer took 1 to 9 minutes.
+      overhead: {low: 1024, high: 5632, max: 28160}
       # MEASURED: reasoning arrived on this delta field on every probe.
       stream_field: reasoning_content
 
