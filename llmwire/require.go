@@ -82,6 +82,32 @@ func (r *Registry) Require(id string, needs Needs) (*Profile, error) {
 	return p, nil
 }
 
+// RequireDecision is Require for a model that answers typed questions
+// (Client.Decide). A model of another kind fails here, at boot, naming the ones
+// that would do, rather than at the first question.
+func (r *Registry) RequireDecision(id string) (*Profile, error) {
+	p, err := r.Lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	if p.Endpoint != EndpointDecisions {
+		return nil, fmt.Errorf("llmwire: model %q is a %s model, not decisions; valid choices are %s",
+			id, p.Endpoint, strings.Join(r.DecisionModels(), ", "))
+	}
+	return p, nil
+}
+
+// DecisionModels lists the ids Client.Decide takes, sorted.
+func (r *Registry) DecisionModels() []string {
+	var out []string
+	for _, id := range sortedKeys(r.byID) {
+		if r.byID[id].Endpoint == EndpointDecisions {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // ChatModels lists the chat model ids that meet needs, sorted: the "valid
 // choices are ..." of a configuration error.
 func (r *Registry) ChatModels(needs Needs) []string {
