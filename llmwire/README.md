@@ -129,16 +129,6 @@ not decode ends in `ErrMalformedResponse` beside the partial result, never in a
 clean answer with a hole. A non-streamed reply with such a block or item fails the
 same way, without a partial.
 
-**Can present as opencode.** Some endpoints are sold as one client's backend and
-treat a neutral `User-Agent` as a bot. A provider marked `emulate_opencode` in
-`profiles.yaml` gets opencode's client string and its session header pair from
-`FromEnv`; `LLMWIRE_EMULATE_OPENCODE=1` (global, default off) does the same for
-a provider the file does not mark; a client built with an explicit
-`Config.BaseURL` sets `EmulateOpenCode: true` by hand. Headers only, never a
-request body. The session id is the client's own — minted at construction,
-rotated after a 30-minute idle gap, the way a person's session starts and ends —
-and there is deliberately no way to supply one.
-
 **Reports every call, never its text.** `Config.Logger` (slog; `slog.Default()`
 when nil, so the line is JSON or text as the process already logs) gets one
 line per call, marked `lib=llmwire`: what went on the wire (message and tool counts, cap, sampling,

@@ -22,9 +22,8 @@ import (
 // reached the way FromEnv would reach it: host from its provider (or
 // LLMWIRE_<PROVIDER>_BASE_URL where the provider ships none, refused where it
 // does), key from LLMWIRE_<PROVIDER>_API_KEY, LLMWIRE_LITELLM_MODELS routing
-// and LLMWIRE_EMULATE_OPENCODE applied as there. Models sharing a provider
-// share one connection pool and one opencode session identity, except that its
-// no_api_key profiles, which send no key, get a client of their own.
+// applied as there. Models sharing a provider share one client, except that
+// its no_api_key profiles, which send no key, get a client of their own.
 //
 // Every unset variable is named in one error (errors.Join of
 // *MissingEnvError, each variable once), so a deployment is fixed in one pass.
@@ -140,10 +139,10 @@ func FromEnvModels(cfg Config, models ...string) (*Client, error) {
 		return nil, errors.Join(missing...)
 	}
 
-	// The front client holds no host, no key and no session: every call is
-	// handed to a provider's client before it could use one.
+	// The front client holds no host and no key: every call is handed to a
+	// provider's client before it could use one.
 	front := cfg
-	front.BaseURL, front.APIKey, front.EmulateOpenCode = "", "", false
+	front.BaseURL, front.APIKey = "", ""
 	c := New(front)
 	c.serving = setOf(ids)
 	c.routes = make(map[string]*Client, len(ids))

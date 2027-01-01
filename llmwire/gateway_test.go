@@ -50,10 +50,6 @@ func TestFromEnv_gatewayModels(t *testing.T) {
 		if !p.Reasoning.Supported {
 			t.Fatal("capabilities must be inherited whole")
 		}
-		// MiMo's host wants the opencode identity; the gateway is not MiMo's host.
-		if c.session != nil {
-			t.Fatal("the gateway must not inherit the vendor's identity")
-		}
 	})
 
 	t.Run("a bare id keeps the public name on the wire", func(t *testing.T) {

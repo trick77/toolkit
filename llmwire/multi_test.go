@@ -12,7 +12,7 @@ import (
 // model's host with its own provider's key, so a lane swap is a config change.
 
 const multiDoc = `providers:
-  a: {emulate_opencode: true}
+  a: {}
   b: {}
 profiles:
   - id: ma1
@@ -77,18 +77,13 @@ func TestFromEnvModels_RoutesEachModelToItsProvider(t *testing.T) {
 	if len(a) != 3 || len(b) != 1 {
 		t.Fatalf("host a saw %d calls, b saw %d; want 3 and 1", len(a), len(b))
 	}
-	session := a[0].Header.Get(HeaderSessionID)
 	for _, r := range a {
 		if auth := r.Header.Get("Authorization"); auth != "Bearer ka" {
 			t.Errorf("host a got %q", auth)
 		}
-		// One opencode identity per provider: every call to a shares it.
-		if got := r.Header.Get(HeaderSessionID); got == "" || got != session {
-			t.Errorf("host a session %q, want one id for the provider (%q)", got, session)
-		}
 	}
-	if h := b[0].Header; h.Get("Authorization") != "Bearer kb" || h.Get(HeaderSessionID) != "" {
-		t.Errorf("host b got %v; its provider does not emulate opencode", h)
+	if auth := b[0].Header.Get("Authorization"); auth != "Bearer kb" {
+		t.Errorf("host b got %q", auth)
 	}
 
 	// One client, one set of counters, whichever host ran the call.
