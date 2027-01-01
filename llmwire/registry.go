@@ -45,11 +45,6 @@ type Provider struct {
 	// Empty means the library ships no host for this provider (a self-hosted
 	// gateway), and LLMWIRE_<PROVIDER>_BASE_URL is then required.
 	BaseURL string `yaml:"base_url"`
-	// EmulateOpenCode: this host is sold as opencode's backend and refuses a
-	// neutral User-Agent as a bot, so FromEnv presents as that client. A
-	// property of the host, which is why it is here and not in every
-	// application's configuration. See Config.EmulateOpenCode.
-	EmulateOpenCode bool `yaml:"emulate_opencode"`
 	// APIKeyHeader names the header the key goes in, bare. Empty is
 	// `Authorization: Bearer <key>`, which every OpenAI-shaped host takes;
 	// Anthropic's takes `x-api-key` and answers a bearer API key with a 401.
@@ -307,12 +302,11 @@ func sortedKeys[V any](m map[string]V) []string {
 	return slices.Sorted(maps.Keys(m))
 }
 
-// apply copies what follows the provider onto a resolved profile: the host,
-// the identity, and how the host takes its key. One place, so a gateway route
-// that swaps provider swaps every one of them.
+// apply copies what follows the provider onto a resolved profile: the host and
+// how it takes its key. One place, so a gateway route that swaps provider
+// swaps every one of them.
 func (pv Provider) apply(p *Profile) {
 	p.BaseURL = pv.BaseURL
-	p.EmulateOpenCode = pv.EmulateOpenCode
 	p.APIKeyHeader = pv.APIKeyHeader
 	p.Headers = maps.Clone(pv.Headers)
 }

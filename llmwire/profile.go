@@ -341,8 +341,6 @@ type Profile struct {
 	// Empty when the provider ships no host; FromEnv then requires the
 	// LLMWIRE_<PROVIDER>_BASE_URL variable, which it otherwise refuses.
 	BaseURL string `yaml:"-"`
-	// EmulateOpenCode follows the provider the same way BaseURL does.
-	EmulateOpenCode bool `yaml:"-"`
 	// APIKeyHeader and Headers follow the provider too: how the host takes
 	// its key, and what it requires on every request. See Provider.
 	APIKeyHeader string            `yaml:"-"`

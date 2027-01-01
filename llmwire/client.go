@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -82,8 +81,7 @@ type Config struct {
 	// of these upstreams behave better when told they are talking to an
 	// ordinary OpenAI-compatible SDK.
 	UserAgent string
-	// Headers are added to every request. Used for session-affinity pairs and
-	// for gateway-specific headers.
+	// Headers are added to every request. Used for gateway-specific headers.
 	Headers map[string]string
 
 	HeaderTimeout time.Duration
@@ -110,37 +108,19 @@ type Config struct {
 	// Logger is where the client reports. Nil means slog.Default(). FromEnv
 	// writes one Info line with the settings it built the client with; every
 	// call then ends in one line, Debug when it worked, Warn when it failed
-	// or the answer needs a look (truncated, empty, unaccounted); a session
-	// rotation under EmulateOpenCode is a Debug line. Never the prompt, the
-	// answer or the key: lengths, counts, the key's variable name. See
-	// observe.go.
+	// or the answer needs a look (truncated, empty, unaccounted). Never the
+	// prompt, the answer or the key: lengths, counts, the key's variable name.
+	// See observe.go.
 	Logger *slog.Logger
 	// Registry supplies the model profiles this client validates against.
 	// Defaults to the built-in one. Injectable so a caller can add a deployment
 	// without waiting for it to be upstreamed here, and so tests can drive
 	// validation with a profile that does not exist in the real world.
 	Registry *Registry
-
-	// EmulateOpenCode presents every request as the opencode client: its
-	// User-Agent, and the session header pair it sends. Headers only, never a
-	// request body. It overrides UserAgent, since that string is the whole point;
-	// it does not override a session header set by hand in Headers.
-	//
-	// Some endpoints are sold as one client's backend and treat a neutral
-	// User-Agent as a bot. The session id is the Client's own — minted at
-	// construction, rotated after an idle gap — and there is deliberately no way
-	// to supply one. See identity.go.
-	EmulateOpenCode bool
 }
 
 // DefaultUserAgent is what this package sends when Config.UserAgent is empty.
 const DefaultUserAgent = "llmwire/0.1 (+https://github.com/trick77/toolkit)"
-
-// EmulateOpenCodeEnv is the variable FromEnv reads to present as opencode on a
-// provider profiles.yaml does not mark. Global, not per provider; boolean per
-// strconv.ParseBool; unset or false leaves the provider's own setting in
-// place. It adds the identity, never removes it.
-const EmulateOpenCodeEnv = "LLMWIRE_EMULATE_OPENCODE"
 
 // Client is a transport for one endpoint.
 type Client struct {
@@ -159,8 +139,6 @@ type Client struct {
 	// stats is shared by a FromEnvModels client and its per-provider clients,
 	// so one Stats() covers every host.
 	stats *stats
-	// session is non-nil only under EmulateOpenCode.
-	session *session
 
 	// serving, when non-nil, is the only models this client takes; routes,
 	// when non-nil, sends each of them to its provider's client. Both are
@@ -182,10 +160,6 @@ func New(cfg Config) *Client {
 	}
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = DefaultUserAgent
-	}
-	if cfg.EmulateOpenCode {
-		// After the default, so the emulation is what wins.
-		cfg.UserAgent = OpenCodeUserAgent
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -246,9 +220,6 @@ func New(cfg Config) *Client {
 		log:   cfg.Logger.With("lib", "llmwire"),
 		stats: &stats{},
 	}
-	if cfg.EmulateOpenCode {
-		c.session = newSession(cfg.Now)
-	}
 	return c
 }
 
@@ -277,13 +248,6 @@ func New(cfg Config) *Client {
 // A key variable that is unset or empty is a MissingEnvError, never a
 // fallback. A profile with no_api_key sends no key at all, which is the
 // self-hosted case.
-//
-// A provider marked emulate_opencode in profiles.yaml gets Config.EmulateOpenCode
-// set here, which replaces a cfg.UserAgent the caller supplied: on such a host
-// the caller's own string is exactly what gets refused. EmulateOpenCodeEnv set
-// true does the same for any provider, marked or not: a gateway fronting such
-// a host is not in profiles.yaml, and the operator running it knows. A value
-// that is not a boolean is an error, never ignored.
 func FromEnv(model string, cfg Config) (*Client, error) {
 	reg := cfg.Registry
 	if reg == nil {
@@ -332,7 +296,7 @@ func envGetter(lookup func(string) (string, bool)) func(string) string {
 
 // routeGateway applies GatewayModelsEnv, if set, to a copy of reg. It runs
 // before any provider is read: a listed model's provider IS the gateway, and
-// everything after (host variable, key variable, identity) follows from that.
+// everything after (host variable, key variable) follows from that.
 // The registry is copied, never mutated: Default() is shared by every caller
 // in the process.
 //
@@ -367,9 +331,9 @@ type envResolved struct {
 	missing []*MissingEnvError
 }
 
-// envEndpoint resolves one model's host, key and identity from the
-// environment, on cfg.Registry (already gateway-routed). A variable that is set
-// wrong is the error; one that is unset lands in missing.
+// envEndpoint resolves one model's host and key from the environment, on
+// cfg.Registry (already gateway-routed). A variable that is set wrong is the
+// error; one that is unset lands in missing.
 func envEndpoint(model string, cfg Config, get func(string) string, routed bool) (envResolved, error) {
 	p, err := cfg.Registry.Lookup(model)
 	if err != nil {
@@ -405,29 +369,14 @@ func envEndpoint(model string, cfg Config, get func(string) string, routed bool)
 	if cfg.BaseURL == "" {
 		out.missing = append(out.missing, &MissingEnvError{Model: model, Provider: p.Provider, Var: p.BaseURLEnv()})
 	} else {
-		// The identity follows the host: a provider sold as opencode's backend
-		// gets that client string without every application knowing to ask. An
-		// explicit cfg.BaseURL never gets here and gets nothing: the caller is
-		// wiring the endpoint itself, identity included.
-		if p.EmulateOpenCode {
-			cfg.EmulateOpenCode = true
-		}
 		// How the host takes its key and what it requires on every request
-		// follow the host the same way. The caller's own settings win on a
+		// follow the host. An explicit cfg.BaseURL never gets here: the caller
+		// is wiring the endpoint itself. The caller's own settings win on a
 		// clash: they are the escape hatch for what the profile does not model.
 		if cfg.APIKeyHeader == "" {
 			cfg.APIKeyHeader = p.APIKeyHeader
 		}
 		cfg.Headers = mergeHeaders(p.Headers, cfg.Headers)
-		if v := get(EmulateOpenCodeEnv); v != "" {
-			on, err := strconv.ParseBool(v)
-			if err != nil {
-				return envResolved{}, fmt.Errorf("llmwire: %s=%q is not a boolean", EmulateOpenCodeEnv, v)
-			}
-			if on {
-				cfg.EmulateOpenCode = true
-			}
-		}
 	}
 	if cfg.APIKey == "" && !p.NoAPIKey {
 		if v := get(p.APIKeyEnv()); v == "" {
@@ -478,7 +427,6 @@ func (c *Client) logSettings(model string, p *Profile, keyVar string) {
 		"provider", p.Provider,
 		"base_url", redactURL(c.baseURL),
 		"api_key", key,
-		"emulate_opencode", c.session != nil,
 		"user_agent", c.userAgent,
 		"header_timeout", c.header,
 		"idle_timeout", c.idle,
@@ -743,33 +691,6 @@ func (c *Client) newRequest(ctx context.Context, method, route string, body []by
 	// compressed body to decode ourselves, mid-stream.
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
-	}
-	// After the caller's headers. Read per request rather than fixed at New,
-	// because the id rotates after an idle gap.
-	if c.session != nil {
-		// The client string is the flag's whole meaning, so it wins even over a
-		// User-Agent smuggled in through the generic Headers map — otherwise the
-		// flag would be on and the emulation off, with nothing to say so.
-		req.Header.Set("User-Agent", OpenCodeUserAgent)
-
-		// The session pair is one value under two names; opencode never sends
-		// them apart. A caller who pinned either one by hand keeps their value
-		// — Headers is the escape hatch for what this package does not model —
-		// and it is mirrored into the other, so the pair stays a pair. Only when
-		// neither was set does the client's own session id go out.
-		id, rotated := c.session.current()
-		switch pinnedID, pinnedAff := req.Header.Get(HeaderSessionID), req.Header.Get(HeaderSessionAffinity); {
-		case pinnedID != "":
-			id = pinnedID
-		case pinnedAff != "":
-			id = pinnedAff
-		case rotated:
-			// Said only when the new id is the one going out: a pinned id
-			// makes the rotation invisible to the host.
-			c.log.Debug("session rotated", "session_id", id, "idle_gap", sessionIdleRotation)
-		}
-		req.Header.Set(HeaderSessionID, id)
-		req.Header.Set(HeaderSessionAffinity, id)
 	}
 	switch {
 	case c.apiKey == "":
