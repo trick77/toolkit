@@ -23,11 +23,18 @@ const (
 	totalLimit   = 30 * time.Second
 	maxBytes     = 10 << 20 // decompressed
 	maxRedirects = 3
+
+	// What KeepAlive reads on to save a connection.
+	drainBytes = 64 << 10
+	drainLimit = 2 * time.Second
 )
 
 // Client fetches geofeeds: https on port 443 of public addresses only, at most 3 redirects, 30 s and 10 MB each.
 type Client struct {
 	UserAgent string
+	// KeepAlive reuses connections, for a caller that fetches many feeds of one host in a row, less than 5 s apart.
+	// HTTP/1.1 only; net/http prints to the standard logger when a server sends bytes on an idle connection.
+	KeepAlive bool
 
 	// Tests reach a local server through these; the zero value is the guarded production behaviour.
 	transport http.RoundTripper
@@ -38,6 +45,8 @@ type Client struct {
 // among them; ErrEmpty and ErrNoFeed come with the body, for a caller that judges it itself. Any other error is a feed
 // out of reach. It tries once: the caller decides when to come back.
 func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -46,16 +55,18 @@ func (c *Client) Fetch(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
-	tr := c.transport
-	if tr == nil {
-		tr = guardedTransport
-	}
-	hc := &http.Client{Timeout: totalLimit, Transport: tr, CheckRedirect: c.checkRedirect}
+	hc := &http.Client{Timeout: totalLimit, Transport: c.roundTripper(), CheckRedirect: c.checkRedirect}
 	resp, err := hc.Do(req) //nolint:gosec // the URL passed checkURL; the dialer refuses non-public addresses
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		// The body of a 101 is the bare connection: no context or timeout ends a read from it.
+		if c.KeepAlive && resp.StatusCode != http.StatusSwitchingProtocols {
+			drain(resp.Body, cancel)
+		}
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return nil, &StatusError{Code: resp.StatusCode, RetryAfter: retryafter.Parse(resp.Header.Get("Retry-After"), time.Now())}
 	}
@@ -95,14 +106,51 @@ func (c *Client) checkRedirect(r *http.Request, via []*http.Request) error {
 	return c.checkURL(r.URL)
 }
 
-// guardedTransport checks the address of every connection after name resolution, so redirects and DNS rebinding are
-// covered. No proxy: the guard would judge the proxy's address instead of the feed's. No keep-alives: the next fetch
-// is of another host.
-var guardedTransport = &http.Transport{
-	DialContext:         (&net.Dialer{Timeout: connectLimit, Control: netguard.Control}).DialContext,
-	TLSHandshakeTimeout: connectLimit,
-	ForceAttemptHTTP2:   true,
-	DisableKeepAlives:   true,
+// Shared by all Clients: a transport per Fetch would reuse nothing.
+var (
+	guardedTransport   = newTransport(false)
+	keepAliveTransport = newTransport(true)
+)
+
+// newTransport checks the address of every connection after name resolution, so redirects and DNS rebinding are
+// covered. No proxy: the guard would judge the proxy's address instead of the feed's. Without keepAlive every fetch
+// has its own connection: the next one is usually of another host. With it, an idle connection lasts just long enough
+// for a caller that pauses between two feeds of a host.
+func newTransport(keepAlive bool) *http.Transport {
+	tr := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: connectLimit, Control: netguard.Control}).DialContext,
+		TLSHandshakeTimeout: connectLimit,
+		ForceAttemptHTTP2:   !keepAlive,
+		DisableKeepAlives:   !keepAlive,
+	}
+	if keepAlive {
+		// No HTTP/2: net/http does not retry its request on a reused connection the server just dropped, as it does for
+		// HTTP/1.1, and one fetch per host at a time gains nothing from multiplexing.
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		tr.MaxIdleConns = 256 // well above the fetches a caller runs at once: other hosts must not evict a paused one
+		tr.MaxIdleConnsPerHost = 1
+		tr.IdleConnTimeout = 5 * time.Second
+	}
+	return tr
+}
+
+func (c *Client) roundTripper() http.RoundTripper {
+	switch {
+	case c.transport != nil:
+		return c.transport
+	case c.KeepAlive:
+		return keepAliveTransport
+	default:
+		return guardedTransport
+	}
+}
+
+// drain reads what is left of a body, as HTTP/1.1 reuses a connection only after EOF. net/http does so on Close, but
+// gives up after 50 ms, less than a round trip to a distant host. A body too long or too slow costs its connection.
+func drain(body io.Reader, cancel context.CancelFunc) {
+	defer time.AfterFunc(drainLimit, cancel).Stop()
+	_, _ = io.CopyN(io.Discard, body, drainBytes)
 }
 
 func readBody(resp *http.Response) ([]byte, error) {
