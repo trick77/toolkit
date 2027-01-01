@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -177,12 +179,177 @@ func TestFetch_endsWithItsContext(t *testing.T) {
 	}
 }
 
-// The production transport refuses the local test server: its address is loopback.
+// The production transports refuse the local test server: its address is loopback.
 func TestFetch_refusesLoopback(t *testing.T) {
 	srv, _ := testServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("request served") }))
-	c := &Client{anyPort: true}
-	if _, err := c.Fetch(guarded(t), srv.URL+"/feed.csv"); err == nil || !strings.Contains(err.Error(), "non-public") {
-		t.Errorf("err %v, want a refused address", err)
+	for _, keepAlive := range []bool{false, true} {
+		c := &Client{KeepAlive: keepAlive, anyPort: true}
+		tr, ok := c.roundTripper().(*http.Transport)
+		if !ok || tr.DisableKeepAlives == keepAlive || tr.ForceAttemptHTTP2 == keepAlive || (tr.Protocols != nil) != keepAlive {
+			t.Errorf("KeepAlive %v: wrong transport %+v", keepAlive, tr)
+		}
+		if _, err := c.Fetch(guarded(t), srv.URL+"/feed.csv"); err == nil || !strings.Contains(err.Error(), "non-public") {
+			t.Errorf("KeepAlive %v: err %v, want a refused address", keepAlive, err)
+		}
+	}
+}
+
+// localClient has the production transport but for what keeps it from srv. The idle timeout would be wall time.
+func localClient(t *testing.T, srv *httptest.Server, keepAlive bool) *Client {
+	t.Helper()
+	tr := newTransport(keepAlive)
+	tr.DialContext = nil
+	tr.IdleConnTimeout = 0
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig
+	t.Cleanup(tr.CloseIdleConnections)
+	return &Client{KeepAlive: keepAlive, transport: tr, anyPort: true}
+}
+
+// After a 101 net/http leaves the connection to the caller: no timeout ends a read from it.
+func TestFetch_switchingProtocols(t *testing.T) {
+	srv, _ := testServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n")
+		_, _ = io.Copy(io.Discard, conn) // until the client hangs up
+	}))
+	c := localClient(t, srv, true)
+	ctx := guarded(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Fetch(ctx, srv.URL+"/feed.csv")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var status *StatusError
+		if !errors.As(err, &status) || status.Code != http.StatusSwitchingProtocols {
+			t.Errorf("err %v, want HTTP 101", err)
+		}
+	case <-time.After(hangGuard):
+		t.Fatal("Fetch hangs on the connection of a 101")
+	}
+}
+
+// A server may drop a connection just as the next request goes out on it.
+func TestFetch_droppedConnection(t *testing.T) {
+	type connKey struct{}
+	var calls atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 {
+			t.Errorf("%s, want HTTP/1.1", r.Proto)
+		}
+		if calls.Add(1) == 2 {
+			_ = r.Context().Value(connKey{}).(net.Conn).Close()
+			return
+		}
+		_, _ = io.WriteString(w, entry)
+	}))
+	srv.EnableHTTP2 = true
+	srv.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+		return context.WithValue(ctx, connKey{}, conn)
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	c := localClient(t, srv, true)
+	for i := range 3 {
+		if _, err := c.Fetch(guarded(t), srv.URL+"/feed.csv"); err != nil {
+			t.Errorf("fetch %d: %v", i+1, err)
+		}
+	}
+	if got := calls.Load(); got != 4 {
+		t.Errorf("%d requests, want 4: three and the retried one", got)
+	}
+}
+
+func TestFetch_connections(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ok.csv", func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 {
+			t.Errorf("%s, want HTTP/1.1: HTTP/2 needs no EOF to go on", r.Proto)
+		}
+		_, _ = io.WriteString(w, entry)
+	})
+	mux.HandleFunc("/bad.csv.gz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "\x1f\x8b"+strings.Repeat("x", 20<<10)) // fails on the header, the rest stays unread
+	})
+	paths := []string{"/ok.csv", "/404", "/ok.csv", "/bad.csv.gz", "/ok.csv"}
+	for keepAlive, want := range map[bool]int32{false: int32(len(paths)), true: 1} {
+		var conns atomic.Int32
+		srv := httptest.NewUnstartedServer(mux)
+		srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+			if s == http.StateNew {
+				conns.Add(1)
+			}
+		}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		c := localClient(t, srv, keepAlive)
+		for _, p := range paths {
+			if _, err := c.Fetch(guarded(t), srv.URL+p); (err == nil) != (p == "/ok.csv") || p == "/404" && !errors.Is(err, ErrGone) {
+				t.Errorf("KeepAlive %v, %s: err %v", keepAlive, p, err)
+			}
+		}
+		if got := conns.Load(); got != want {
+			t.Errorf("KeepAlive %v: %d connections, want %d", keepAlive, got, want)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// stallingBody yields n bytes and then nothing until its request ends.
+type stallingBody struct {
+	ctx     context.Context
+	n, read int
+}
+
+func (b *stallingBody) Read(p []byte) (int, error) {
+	if b.read == b.n {
+		<-b.ctx.Done()
+		return 0, b.ctx.Err()
+	}
+	n := min(len(p), b.n-b.read)
+	b.read += n
+	return n, nil
+}
+
+func (b *stallingBody) Close() error { return nil }
+
+func TestFetch_drainIsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		keepAlive bool
+		size      int
+		read      int
+		took      time.Duration
+	}{
+		{"off", false, 10, 0, 0},
+		{"slow", true, 10, 10, drainLimit},
+		{"long", true, maxBytes, drainBytes, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var body *stallingBody
+				c := &Client{KeepAlive: tc.keepAlive, transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					body = &stallingBody{ctx: r.Context(), n: tc.size}
+					return &http.Response{StatusCode: http.StatusNotFound, Body: body, Request: r}, nil
+				})}
+				start := time.Now()
+				if _, err := c.Fetch(t.Context(), "https://geofeed.example/feed.csv"); !errors.Is(err, ErrGone) {
+					t.Errorf("err %v, want gone", err)
+				}
+				if took := time.Since(start); body.read != tc.read || took != tc.took {
+					t.Errorf("read %d bytes in %v, want %d in %v", body.read, took, tc.read, tc.took)
+				}
+			})
+		})
 	}
 }
 
